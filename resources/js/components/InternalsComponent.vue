@@ -22,6 +22,7 @@
                     </template>
                     <el-menu-item index="offenders">Repeat offenders</el-menu-item>
                     <el-menu-item index="collusion">Collusion</el-menu-item>
+                    <el-menu-item index="collusion-bbc">Collusion BBC</el-menu-item>
                     <el-menu-item index="reports-gamename">
                         <el-badge :value="unseen.gamename.count" :hidden="!unseen.gamename.count" :max="99" class="internals-badge">
                             Table names
@@ -122,6 +123,7 @@
                     @changed="revision++"
                 />
                 <collusion-table v-else-if="view === 'collusion'" :key="'collusion-' + revision" />
+                <bbc-collusion-table v-else-if="view === 'collusion-bbc'" :key="'collusion-bbc-' + revision" />
                 <reports-table
                     v-else-if="view === 'reports-gamename'"
                     :key="'gamename-' + revision"
@@ -155,6 +157,7 @@ import { Lock, Moon, Sunny, SwitchButton, User } from '@element-plus/icons-vue'
 import Adverts from './Adverts.vue'
 import AuditLog from './AuditLog.vue'
 import BanList from './BanList.vue'
+import BbcCollusionTable from './BbcCollusionTable.vue'
 import CollusionTable from './CollusionTable.vue'
 import GameServerAlerts from './GameServerAlerts.vue'
 import LobbyChat from './LobbyChat.vue'
@@ -174,7 +177,7 @@ const SEEN_AFTER_MS = 10000
 
 export default {
     name: 'InternalsComponent',
-    components: { Adverts, AuditLog, BanList, CollusionTable, GameServerAlerts, LobbyChat, OffendersTable, PlayerAdmin, PokerthNowComponent, ReportsTable, ServerLog, ServerMessages, ShadowMuteList, WebServerLog },
+    components: { Adverts, AuditLog, BanList, BbcCollusionTable, CollusionTable, GameServerAlerts, LobbyChat, OffendersTable, PlayerAdmin, PokerthNowComponent, ReportsTable, ServerLog, ServerMessages, ShadowMuteList, WebServerLog },
     props: ['authenticated'],
     data() {
         return {

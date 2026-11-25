@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Models\ReportedAvatar;
 use App\Services\AvatarBlacklistService;
+use App\Services\BbcCollusionDetector;
 use App\Services\CollusionDetector;
 use App\Services\ReportStats;
 use Illuminate\Http\Request;
@@ -177,6 +178,43 @@ class ReportsController extends AdminBaseController
       unset($member);
     }
     unset($ring);
+
+    return [
+      'success' => true,
+      'rings'   => $result['rings'],
+      'total'   => $result['total'],
+      'params'  => $result['params'],
+    ];
+  }
+
+  /**
+   * Collusion / multi-seat at Best Brainies Cup tables (bbc database, linked to
+   * ranking accounts by nickname). Logic in App\Services\BbcCollusionDetector.
+   */
+  public function bbcCollusion(Request $request, BbcCollusionDetector $detector)
+  {
+    $days = $request->input('days');
+    $days = ($days === null || $days === '') ? null : max(1, (int) $days);
+
+    $confidence = $request->input('confidence');
+    $confidence = in_array($confidence, ['review', 'medium', 'high'], true) ? $confidence : null;
+
+    try {
+      $result = $detector->detect([
+        'days'          => $days,
+        'minTables'     => (int) $request->input('min_tables', 2),
+        'ipMaxAccounts' => (int) $request->input('ip_max_accounts', 3),
+        'windowDays'    => (int) $request->input('window_days', 7),
+        'includeRegistrations' => $request->boolean('include_registrations'),
+        'limit'         => min(500, max(1, (int) $request->input('limit', 50))),
+        'minConfidence' => $confidence,
+        'player'        => $request->input('player'),
+      ]);
+    } catch (\Throwable $e) {
+      $msg = BbcCollusionDetector::grantError($e);
+      if ($msg === null) throw $e;
+      return ['success' => false, 'msg' => $msg];
+    }
 
     return [
       'success' => true,

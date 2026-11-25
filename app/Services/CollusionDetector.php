@@ -35,17 +35,17 @@ use Illuminate\Support\Facades\DB;
 class CollusionDetector
 {
     /** Webclient proxy + loopback: would otherwise link completely unrelated accounts. */
-    private const EXCLUDE_IPS = [
+    protected const EXCLUDE_IPS = [
         '10.7.7.160', '::ffff:10.7.7.160',
         '127.0.0.1', '::ffff:127.0.0.1', '::1',
     ];
 
     private const BOT_NICKS = ['bbcbot'];
 
-    private const BANNED = 4; // ReportStats::PLAYER_BANNED
+    protected const BANNED = 4; // ReportStats::PLAYER_BANNED
 
     /** Confidence ordering for the --confidence filter (higher = stronger). */
-    private const CONFIDENCE_ORDER = ['review' => 1, 'medium' => 2, 'high' => 3];
+    protected const CONFIDENCE_ORDER = ['review' => 1, 'medium' => 2, 'high' => 3];
 
     /**
      * @param array{days?:?int,minTables?:int,ipMaxAccounts?:int,player?:string|int|null,limit?:int,minConfidence?:?string} $opts
@@ -192,7 +192,7 @@ class CollusionDetector
     }
 
     /** player_id => set of its IPs (last_ip + all session IPs), proxy/loopback removed. */
-    private function ipSets(array $ids, array $botIds): array
+    protected function ipSets(array $ids, array $botIds): array
     {
         $out = array_fill_keys($ids, []);
         $idPh = implode(',', array_fill(0, count($ids), '?'));
@@ -216,7 +216,7 @@ class CollusionDetector
     }
 
     /** For each IP seen: how many distinct accounts use it globally (last_ip + sessions). */
-    private function ipAccountCounts(array $ipByPlayer, array $botIds): array
+    protected function ipAccountCounts(array $ipByPlayer, array $botIds): array
     {
         $ips = [];
         foreach ($ipByPlayer as $set) foreach ($set as $ip => $_) $ips[$ip] = true;
@@ -250,7 +250,7 @@ class CollusionDetector
     }
 
     /** player_id => sha256(plaintext password) | null. Plaintext is never returned. */
-    private function passwordHashes(array $ids): array
+    protected function passwordHashes(array $ids): array
     {
         $key = $this->aesKey();
         if ($key === null) return [];
@@ -274,7 +274,7 @@ class CollusionDetector
      *
      * @return array<int,array{rank:?int,score:?int,games:?int}>
      */
-    private function rankingInfo(array $ids): array
+    protected function rankingInfo(array $ids): array
     {
         $idPh = implode(',', array_fill(0, count($ids), '?'));
         $rows = DB::select("SELECT player_id, final_score, season_games FROM player_ranking WHERE player_id IN ($idPh)", $ids);
@@ -301,7 +301,7 @@ class CollusionDetector
     }
 
     /** Index of the first element >= $x in the ascending-sorted $a. */
-    private function lowerBound(array $a, int $x): int
+    protected function lowerBound(array $a, int $x): int
     {
         $lo = 0; $hi = count($a);
         while ($lo < $hi) {
@@ -434,7 +434,7 @@ class CollusionDetector
     }
 
     /** Union-find over the edges -> list of member id lists. */
-    private function components(array $edges): array
+    protected function components(array $edges): array
     {
         $parent = [];
         $find = function ($x) use (&$parent, &$find) {
@@ -458,7 +458,7 @@ class CollusionDetector
         return array_values($groups);
     }
 
-    private function nameSimilar(string $a, string $b): bool
+    protected function nameSimilar(string $a, string $b): bool
     {
         $a = mb_strtolower(trim($a)); $b = mb_strtolower(trim($b));
         if ($a === '' || $b === '') return false;
@@ -467,7 +467,7 @@ class CollusionDetector
         return levenshtein($a, $b) <= 2;
     }
 
-    private function usableIp(?string $ip): bool
+    protected function usableIp(?string $ip): bool
     {
         if ($ip === null || $ip === '') return false;
         if (in_array($ip, self::EXCLUDE_IPS, true)) return false;
@@ -482,7 +482,7 @@ class CollusionDetector
         return $id !== null ? (int) $id : -1; // -1 = no match, yields an empty set
     }
 
-    private function aesKey(): ?string
+    protected function aesKey(): ?string
     {
         $salt = (string) env('APP_SALT', '');
         if ($salt === '') return null;
@@ -494,7 +494,7 @@ class CollusionDetector
     }
 
     /** @return int[] */
-    private function botIds(): array
+    protected function botIds(): array
     {
         $nicks = array_values(array_unique(array_filter(
             array_merge([(string) config('services.game_server_admin.nick')], self::BOT_NICKS)

@@ -85,6 +85,23 @@ return [
             ]) : [],
         ],
 
+        // Best Brainies Cup database (read by the admin BBC collusion report).
+        'bbc' => [
+            'driver' => 'mysql',
+            'host' => env('DB_HOST', '127.0.0.1'),
+            'port' => env('DB_PORT', '3306'),
+            'database' => env('DB_BBC_DATABASE', 'bbc'),
+            'username' => env('DB_BBC_USERNAME', 'forge'),
+            'password' => env('DB_BBC_PASSWORD', ''),
+            'unix_socket' => env('DB_SOCKET', ''),
+            'charset' => env('DB_CHARSET', 'utf8mb4'),
+            'collation' => env('DB_COLLATION', 'utf8mb4_unicode_ci'),
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'strict' => true,
+            'engine' => null,
+        ],
+
         'pgsql' => [
             'driver' => 'pgsql',
             'url' => env('DB_URL', env('DATABASE_URL')),
