@@ -6,6 +6,7 @@ use App\Models\ReportedAvatar;
 use App\Services\AvatarBlacklistService;
 use App\Services\BbcCollusionDetector;
 use App\Services\CollusionDetector;
+use App\Services\IpReputationService;
 use App\Services\ReportStats;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -184,7 +185,7 @@ class ReportsController extends AdminBaseController
       'rings'   => $result['rings'],
       'total'   => $result['total'],
       'params'  => $result['params'],
-    ];
+    ] + $this->ipInfo($result['rings']);
   }
 
   /**
@@ -221,6 +222,23 @@ class ReportsController extends AdminBaseController
       'rings'   => $result['rings'],
       'total'   => $result['total'],
       'params'  => $result['params'],
+    ] + $this->ipInfo($result['rings']);
+  }
+
+  /**
+   * private / VPN / Hosting … zu allen geteilten IPs der Ringe (ipapi.is).
+   * @return array{ip_info: array<string, ?array>, ip_info_enabled: bool}
+   */
+  private function ipInfo(array $rings): array
+  {
+    $svc = app(IpReputationService::class);
+    $ips = [];
+    foreach ($rings as $ring) {
+      foreach ($ring['shared_ips'] ?? [] as $ip) $ips[$ip] = true;
+    }
+    return [
+      'ip_info'         => (object) $svc->lookupMany(array_keys($ips)),
+      'ip_info_enabled' => $svc->enabled(),
     ];
   }
 

@@ -282,6 +282,7 @@
             <template #header>
                 Nicks on <code>{{ ipNicks.ip }}</code>
                 <geo-cell :geo="ipNicks.geo" class="player-admin__inline-geo" />
+                <ip-type-tag v-if="!ipNicks.loading" :entry="ipNicks.ipType" />
             </template>
             <el-table
                 v-loading="ipNicks.loading"
@@ -364,6 +365,7 @@
                         <el-descriptions-item label="Last login">{{ formatDateTime(detail.data.player.last_login) }}</el-descriptions-item>
                         <el-descriptions-item label="Last IP">
                             <ip-cell :ip="detail.data.player.last_ip" @filter="filterByIp" />
+                            <ip-type-tag v-if="detail.data.player.last_ip" :entry="ipType(detail.data.player.last_ip)" :enabled="!!detail.data.ip_info_enabled" />
                         </el-descriptions-item>
                         <el-descriptions-item label="Location"><geo-cell :geo="detail.data.player.geo" /></el-descriptions-item>
                         <el-descriptions-item label="Reports">
@@ -398,7 +400,13 @@
                                 <el-tag v-if="row.banned" size="small" type="danger" disable-transitions>banned</el-tag>
                             </template>
                         </el-table-column>
-                        <el-table-column prop="ips" label="Shared IP(s)" min-width="180" />
+                        <el-table-column label="Shared IP(s)" min-width="220">
+                            <template #default="{ row }">
+                                <span v-for="ip in splitIps(row.ips)" :key="ip" class="player-admin__ip-typed">
+                                    {{ ip }}<ip-type-tag :entry="ipType(ip)" :enabled="!!detail.data.ip_info_enabled" />
+                                </span>
+                            </template>
+                        </el-table-column>
                         <el-table-column label="Last login" width="140">
                             <template #default="{ row }">{{ formatDateTime(row.last_login) }}</template>
                         </el-table-column>
@@ -408,6 +416,9 @@
                     <el-table :data="detail.data.ips" size="small" class="admin-table" empty-text="No sessions recorded.">
                         <el-table-column label="IP" min-width="140">
                             <template #default="{ row }"><ip-cell :ip="row.ip" @filter="filterByIp" /></template>
+                        </el-table-column>
+                        <el-table-column label="Type" width="130">
+                            <template #default="{ row }"><ip-type-tag :entry="ipType(row.ip)" :enabled="!!detail.data.ip_info_enabled" /></template>
                         </el-table-column>
                         <el-table-column label="Location" min-width="180">
                             <template #default="{ row }"><geo-cell :geo="row.geo" /></template>
@@ -432,8 +443,11 @@
                                 <span v-else>{{ formatDuration(row.duration_s) }}</span>
                             </template>
                         </el-table-column>
-                        <el-table-column label="IP" min-width="130">
-                            <template #default="{ row }"><ip-cell :ip="row.ip" @filter="filterByIp" /></template>
+                        <el-table-column label="IP" min-width="170">
+                            <template #default="{ row }">
+                                <ip-cell :ip="row.ip" @filter="filterByIp" />
+                                <ip-type-tag v-if="row.ip" :entry="ipType(row.ip)" :enabled="!!detail.data.ip_info_enabled" />
+                            </template>
                         </el-table-column>
                         <el-table-column label="Location" min-width="160">
                             <template #default="{ row }"><geo-cell :geo="row.geo" short /></template>
@@ -463,6 +477,7 @@ import {
     reportError,
 } from '../admin/adminUtils.js'
 import { GeoCell, IpCell, ReportsCell, SharedCell } from '../admin/playerCells.js'
+import IpTypeTag from './IpTypeTag.vue'
 
 const PLATFORMS = ['', 'Windows', 'Linux', 'macOS', 'Android', 'iOS']
 const CLIENT_TYPES = { 1: 'Qt Widget', 2: 'QML', 3: 'Web' }
@@ -473,7 +488,7 @@ const PM_MAX_BYTES = 128
 
 export default {
     name: 'PlayerAdmin',
-    components: { AdminPanel, IpCell, GeoCell, SharedCell, ReportsCell },
+    components: { AdminPanel, IpCell, IpTypeTag, GeoCell, SharedCell, ReportsCell },
     mixins: [listMixin],
     emits: ['show-reports'],
     data() {
@@ -502,7 +517,7 @@ export default {
             lobbyError: null,
             PM_MAX_BYTES,
             detail: { open: false, loading: false, data: null, title: '', requestId: 0 },
-            ipNicks: { open: false, loading: false, ip: null, geo: null, list: [] },
+            ipNicks: { open: false, loading: false, ip: null, geo: null, ipType: null, list: [] },
             Search,
         }
     },
@@ -728,15 +743,23 @@ export default {
                 if (this.detail.requestId === requestId) this.detail.loading = false
             }
         },
+        ipType(ip) {
+            const info = this.detail.data?.ip_info
+            return (ip && info && info[ip]) || null
+        },
+        splitIps(list) {
+            return (list || '').split(',').map((s) => s.trim()).filter(Boolean)
+        },
         async showIpNicks(ip) {
             if (!ip) return
-            this.ipNicks = { open: true, loading: true, ip, geo: null, list: [] }
+            this.ipNicks = { open: true, loading: true, ip, geo: null, ipType: null, list: [] }
             try {
                 const data = await apiGet('/players/ip', { ip })
                 if (!data.success) return notice(data.msg || 'Could not load nicks.', 'warning')
                 if (this.ipNicks.ip !== ip) return
                 this.ipNicks.list = data.list
                 this.ipNicks.geo = data.geo
+                this.ipNicks.ipType = data.ip_type || null
             } catch (err) {
                 reportError(err, 'Could not load nicks.')
             } finally {
@@ -867,6 +890,12 @@ export default {
 }
 :deep(.player-admin__ip:hover) {
     color: var(--el-color-primary);
+}
+.player-admin__ip-typed {
+    display: inline-flex;
+    align-items: center;
+    margin-right: 10px;
+    white-space: nowrap;
 }
 :deep(.player-admin__flag) {
     font-family: 'Twemoji Country Flags', 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;

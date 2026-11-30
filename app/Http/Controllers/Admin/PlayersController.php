@@ -6,6 +6,7 @@ use App\Models\Player;
 use App\Services\AvatarBlacklistService;
 use App\Services\GameServerAdminClient;
 use App\Services\GeoIpService;
+use App\Services\IpReputationService;
 use App\Services\ReportStats;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -218,9 +219,16 @@ class PlayersController extends AdminBaseController
       $sessions->pluck('ip')->merge($ips->pluck('ip'))->push($row->last_ip)->push($row->online_ip)
     );
     $shared = $this->sharedIpCounts(array_values(array_unique(array_filter($ipList))));
+    // private / VPN / Hosting … per ipapi.is (30 Tage gecacht).
+    $rep = app(IpReputationService::class);
+    $ipInfo = $rep->lookupMany(
+      collect($ipList)->merge($sessions->pluck('ip'))->push($row->online_ip)->filter()->unique()->values()
+    );
 
     return [
       'success' => true,
+      'ip_info' => (object) $ipInfo,
+      'ip_info_enabled' => $rep->enabled(),
       'player' => [
         'player_id'    => $id,
         'username'     => $row->username,
@@ -352,6 +360,7 @@ class PlayersController extends AdminBaseController
       'success' => true,
       'ip'      => $ip,
       'geo'     => app(GeoIpService::class)->lookup($ip),
+      'ip_type' => app(IpReputationService::class)->lookupMany([$ip])[$ip] ?? null,
       'list'    => $list,
     ];
   }

@@ -10,6 +10,7 @@
             <el-tooltip content="Time window of the shared BBC tables" placement="top">
                 <el-select v-model="since" class="collusion-filter" @change="load">
                     <el-option label="Since 2026" value="all" />
+                    <el-option label="Last 48 hours" value="48h" />
                     <el-option label="Last week" value="week" />
                     <el-option label="Last month" value="month" />
                     <el-option label="Last year" value="year" />
@@ -58,6 +59,11 @@
                 <template #header>
                     <div class="collusion-ring__head">
                         <span class="collusion-ring__idx">#{{ i + 1 }}</span>
+                        <el-tooltip v-if="onlyAnonymousIps(ring.shared_ips, ipInfo)" content="All shared IPs are VPN / proxy / Tor / hosting – weak IP evidence" placement="top">
+                            <el-tag type="danger" effect="plain" round disable-transitions>
+                                VPN-only IPs
+                            </el-tag>
+                        </el-tooltip>
                         <el-tag :type="confidenceType(ring.confidence)" disable-transitions>
                             {{ ring.confidence }}
                         </el-tag>
@@ -133,9 +139,7 @@
                     </el-tooltip>
                 </p>
 
-                <p v-if="ring.shared_ips && ring.shared_ips.length" class="collusion-ring__ips">
-                    shared IPs: {{ ring.shared_ips.join(', ') }}
-                </p>
+                <shared-ips :ips="ring.shared_ips" :info="ipInfo" :enabled="ipInfoEnabled" />
             </el-card>
         </div>
     </admin-panel>
@@ -144,20 +148,23 @@
 <script>
 import AdminPanel from './AdminPanel.vue'
 import PlayerRef from './PlayerRef.vue'
+import SharedIps, { onlyAnonymousIps } from './SharedIps.vue'
 import { apiGet, apiPost, confirmAction, formatDateTime, notice, reportError } from '../admin/adminUtils.js'
 
-const SINCE_DAYS = { week: 7, month: 30, year: 365 }
+const SINCE_DAYS = { '48h': 2, week: 7, month: 30, year: 365 }
 
 export default {
     name: 'BbcCollusionTable',
-    components: { AdminPanel, PlayerRef },
+    components: { AdminPanel, PlayerRef, SharedIps },
     data() {
         return {
             rings: [],
             total: 0,
+            ipInfo: {},
+            ipInfoEnabled: false,
             loading: false,
             error: '',
-            since: 'all',
+            since: 'month',
             confidence: '',
             minTables: 2,
             ipMax: 3,
@@ -179,6 +186,7 @@ export default {
     },
     methods: {
         formatDateTime,
+        onlyAnonymousIps,
         confidenceType(c) {
             return { high: 'danger', medium: 'warning', review: 'info' }[c] || 'info'
         },
@@ -201,6 +209,8 @@ export default {
                 const data = await apiGet('/reports/collusion-bbc', params)
                 this.rings = data.success ? data.rings : []
                 this.total = data.success ? data.total : 0
+                this.ipInfo = (data.success && data.ip_info) || {}
+                this.ipInfoEnabled = !!(data.success && data.ip_info_enabled)
                 if (!data.success) this.error = data.msg || 'Could not load BBC collusion rings.'
             } catch (err) {
                 reportError(err, 'Could not load BBC collusion rings.')
@@ -276,12 +286,6 @@ export default {
     flex-wrap: wrap;
     gap: 4px;
     align-items: center;
-}
-.collusion-ring__ips {
-    margin: 8px 0 0;
-    color: var(--el-text-color-secondary);
-    font-size: 0.8em;
-    word-break: break-all;
 }
 .collusion-filter {
     width: 150px;

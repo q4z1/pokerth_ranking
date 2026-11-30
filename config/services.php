@@ -45,6 +45,14 @@ return [
         'path' => env('GEOIP_DB_PATH', storage_path('app/geoip/dbip-city-lite.mmdb')),
     ],
 
+    // ipapi.is: IP → private / VPN / Proxy / Tor / Hosting für die
+    // Collusion-Ansichten, siehe App\Services\IpReputationService. Ohne Key
+    // liefert ipapi.is keine Erkennungs-Flags → IPs bleiben "unbekannt".
+    'ipapi' => [
+        'key'         => env('IPAPI_IS_KEY', ''),
+        'daily_limit' => (int) env('IPAPI_IS_DAILY_LIMIT', 950),
+    ],
+
     // Admin-Bot für Live-Aktionen über die WebSocket-Schnittstelle des
     // Game-Servers, siehe App\Services\GameServerAdminClient. Host/Port/Pfad
     // entsprechen dem nginx-Upstream von /pthlive. Das Konto muss in
