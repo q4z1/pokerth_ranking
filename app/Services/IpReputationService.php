@@ -29,10 +29,11 @@ class IpReputationService
     }
 
     /**
+     * @param bool $fetch false = nur aus dem Cache, keine neue Abfrage
      * @return array<string, array{kind:string,label:string,detail:?string}|null>
      *         IP → Einstufung; null = unbekannt (kein Key, Tageslimit, Fehler)
      */
-    public function lookupMany(iterable $ips): array
+    public function lookupMany(iterable $ips, bool $fetch = true): array
     {
         $out = [];
         $todo = [];
@@ -54,7 +55,7 @@ class IpReputationService
             }
         }
 
-        if ($todo && $this->enabled()) {
+        if ($fetch && $todo && $this->enabled()) {
             foreach (array_chunk($todo, self::BULK_MAX) as $chunk) {
                 if (!$this->takeBudget(count($chunk))) break;
                 foreach ($this->fetch($chunk) as $ip => $info) {

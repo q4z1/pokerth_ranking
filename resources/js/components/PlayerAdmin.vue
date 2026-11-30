@@ -32,6 +32,13 @@
                     clearable
                     @input="debouncedReload"
                 />
+                <ip-type-tag
+                    v-if="clickedIp && clickedIp === filters.ip"
+                    :entry="clickedIpType"
+                    :checking="checkingIp === clickedIp"
+                    checkable
+                    @check="checkIp(clickedIp)"
+                />
                 <el-select v-model="filters.ip_scope" class="admin-toolbar__select player-admin__narrow" @change="reload">
                     <el-option label="Last IP" value="last" />
                     <el-option label="Any IP used" value="any" />
@@ -365,7 +372,7 @@
                         <el-descriptions-item label="Last login">{{ formatDateTime(detail.data.player.last_login) }}</el-descriptions-item>
                         <el-descriptions-item label="Last IP">
                             <ip-cell :ip="detail.data.player.last_ip" @filter="filterByIp" />
-                            <ip-type-tag v-if="detail.data.player.last_ip" :entry="ipType(detail.data.player.last_ip)" :enabled="!!detail.data.ip_info_enabled" />
+                            <ip-type-tag v-if="detail.data.player.last_ip" :entry="ipType(detail.data.player.last_ip)" :enabled="!!detail.data.ip_info_enabled" :unknown-text="ipUnknownText()" checkable :checking="checkingIp === detail.data.player.last_ip" @check="checkIp(detail.data.player.last_ip)" />
                         </el-descriptions-item>
                         <el-descriptions-item label="Location"><geo-cell :geo="detail.data.player.geo" /></el-descriptions-item>
                         <el-descriptions-item label="Reports">
@@ -403,7 +410,7 @@
                         <el-table-column label="Shared IP(s)" min-width="220">
                             <template #default="{ row }">
                                 <span v-for="ip in splitIps(row.ips)" :key="ip" class="player-admin__ip-typed">
-                                    {{ ip }}<ip-type-tag :entry="ipType(ip)" :enabled="!!detail.data.ip_info_enabled" />
+                                    {{ ip }}<ip-type-tag :entry="ipType(ip)" :enabled="!!detail.data.ip_info_enabled" :unknown-text="ipUnknownText()" checkable :checking="checkingIp === ip" @check="checkIp(ip)" />
                                 </span>
                             </template>
                         </el-table-column>
@@ -418,7 +425,7 @@
                             <template #default="{ row }"><ip-cell :ip="row.ip" @filter="filterByIp" /></template>
                         </el-table-column>
                         <el-table-column label="Type" width="130">
-                            <template #default="{ row }"><ip-type-tag :entry="ipType(row.ip)" :enabled="!!detail.data.ip_info_enabled" /></template>
+                            <template #default="{ row }"><ip-type-tag :entry="ipType(row.ip)" :enabled="!!detail.data.ip_info_enabled" :unknown-text="ipUnknownText()" checkable :checking="checkingIp === row.ip" @check="checkIp(row.ip)" /></template>
                         </el-table-column>
                         <el-table-column label="Location" min-width="180">
                             <template #default="{ row }"><geo-cell :geo="row.geo" /></template>
@@ -446,7 +453,7 @@
                         <el-table-column label="IP" min-width="170">
                             <template #default="{ row }">
                                 <ip-cell :ip="row.ip" @filter="filterByIp" />
-                                <ip-type-tag v-if="row.ip" :entry="ipType(row.ip)" :enabled="!!detail.data.ip_info_enabled" />
+                                <ip-type-tag v-if="row.ip" :entry="ipType(row.ip)" :enabled="!!detail.data.ip_info_enabled" :unknown-text="ipUnknownText()" checkable :checking="checkingIp === row.ip" @check="checkIp(row.ip)" />
                             </template>
                         </el-table-column>
                         <el-table-column label="Location" min-width="160">
@@ -517,6 +524,9 @@ export default {
             lobbyError: null,
             PM_MAX_BYTES,
             detail: { open: false, loading: false, data: null, title: '', requestId: 0 },
+            clickedIp: null,
+            clickedIpType: null,
+            checkingIp: null,
             ipNicks: { open: false, loading: false, ip: null, geo: null, ipType: null, list: [] },
             Search,
         }
@@ -725,6 +735,9 @@ export default {
             this.mode = 'accounts'
             this.filters = { q: '', ip, ip_scope: 'any', status: 'all', online: false }
             this.reload()
+            this.clickedIp = ip
+            this.clickedIpType = this.ipType(ip)
+            if (!this.clickedIpType) this.checkIp(ip)
         },
         async openDetail(row) {
             // Alte Daten sofort weg, sonst steht kurz der vorherige Spieler unter dem Spinner.
@@ -741,6 +754,26 @@ export default {
                 if (this.detail.requestId === requestId) reportError(err, 'Could not load player.')
             } finally {
                 if (this.detail.requestId === requestId) this.detail.loading = false
+            }
+        },
+        ipUnknownText() {
+            const d = this.detail.data
+            return d ? `Not checked – only IPs of the last ${d.ip_info_days} days (max. ${d.ip_info_max}) are looked up, or daily limit reached` : ''
+        },
+        /** Explizite Einzelabfrage bei ipapi.is (Klick auf IP bzw. "?"). */
+        async checkIp(ip) {
+            if (!ip || this.checkingIp === ip) return
+            this.checkingIp = ip
+            try {
+                const data = await apiGet('/players/ip-type', { ip })
+                if (!data.success) return notice(data.msg || 'IP check failed.', 'warning')
+                if (this.detail.data && this.detail.data.ip_info) this.detail.data.ip_info[ip] = data.ip_type
+                if (this.clickedIp === ip) this.clickedIpType = data.ip_type
+                if (!data.ip_type) notice(data.enabled ? 'ipapi.is gave no result (daily limit?).' : 'IPAPI_IS_KEY missing.', 'warning')
+            } catch (err) {
+                reportError(err, 'IP check failed.')
+            } finally {
+                if (this.checkingIp === ip) this.checkingIp = null
             }
         },
         ipType(ip) {

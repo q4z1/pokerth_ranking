@@ -46,6 +46,7 @@ Route::post('/lobbychat/notice', [App\Http\Controllers\Admin\ModerationControlle
 Route::get('/players', [App\Http\Controllers\Admin\PlayersController::class, 'players']);
 Route::get('/players/online', [App\Http\Controllers\Admin\PlayersController::class, 'onlinePlayers']);
 Route::get('/players/ip', [App\Http\Controllers\Admin\PlayersController::class, 'ipNicks']);
+Route::get('/players/ip-type', [App\Http\Controllers\Admin\PlayersController::class, 'ipType']);
 Route::get('/players/{player}', [App\Http\Controllers\Admin\PlayersController::class, 'playerDetail'])->where('player', '[0-9]+');
 Route::post('/players/kickban', [App\Http\Controllers\Admin\ModerationController::class, 'kickban'])->middleware('throttle:20,1');
 Route::post('/players/message', [App\Http\Controllers\Admin\ModerationController::class, 'privateMessage'])->middleware('throttle:20,1');

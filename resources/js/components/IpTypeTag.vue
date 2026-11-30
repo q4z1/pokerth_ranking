@@ -1,7 +1,15 @@
 <template>
     <el-tooltip :content="tooltip" placement="top">
-        <el-tag size="small" class="ip-type-tag" :type="tagType" :effect="anon ? 'dark' : 'plain'" disable-transitions>
-            {{ entry ? entry.label : '?' }}
+        <el-tag
+            size="small"
+            class="ip-type-tag"
+            :class="{ 'is-checkable': canCheck }"
+            :type="tagType"
+            :effect="anon ? 'dark' : 'plain'"
+            disable-transitions
+            @click="canCheck && $emit('check')"
+        >
+            {{ checking ? '…' : entry ? entry.label : '?' }}
         </el-tag>
     </el-tooltip>
 </template>
@@ -26,8 +34,17 @@ export default {
         /** {kind,label,detail} or null */
         entry: { type: Object, default: null },
         enabled: { type: Boolean, default: true },
+        /** Tooltip für "?", wenn die IP bewusst nicht abgefragt wurde. */
+        unknownText: { type: String, default: '' },
+        /** "?" anklickbar → emit('check') für eine Einzelabfrage */
+        checkable: { type: Boolean, default: false },
+        checking: { type: Boolean, default: false },
     },
+    emits: ['check'],
     computed: {
+        canCheck() {
+            return this.checkable && this.enabled && !this.entry && !this.checking
+        },
         anon() {
             return !!this.entry && ANON_KINDS.includes(this.entry.kind)
         },
@@ -41,6 +58,9 @@ export default {
         tooltip() {
             const e = this.entry
             if (!e) {
+                if (this.checking) return 'Checking with ipapi.is …'
+                if (this.canCheck) return (this.unknownText ? this.unknownText + ' – ' : '') + 'click to check now'
+                if (this.enabled && this.unknownText) return this.unknownText
                 return this.enabled
                     ? 'Unknown (ipapi.is lookup failed or daily limit reached)'
                     : 'Unknown – set IPAPI_IS_KEY in .env to classify IPs'
@@ -55,5 +75,8 @@ export default {
 .ip-type-tag {
     margin-left: 4px;
     vertical-align: middle;
+}
+.ip-type-tag.is-checkable {
+    cursor: pointer;
 }
 </style>

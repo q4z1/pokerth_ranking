@@ -219,16 +219,22 @@ class PlayersController extends AdminBaseController
       $sessions->pluck('ip')->merge($ips->pluck('ip'))->push($row->last_ip)->push($row->online_ip)
     );
     $shared = $this->sharedIpCounts(array_values(array_unique(array_filter($ipList))));
-    // private / VPN / Hosting … per ipapi.is (30 Tage gecacht).
+    // private / VPN / Hosting … per ipapi.is (30 Tage gecacht). Neu abgefragt
+    // werden nur aktuelle IPs (letzte 7 Tage, max. 25) plus Last/Online IP –
+    // ältere zeigen nur, was schon im Cache liegt (schont das Tageslimit).
     $rep = app(IpReputationService::class);
-    $ipInfo = $rep->lookupMany(
-      collect($ipList)->merge($sessions->pluck('ip'))->push($row->online_ip)->filter()->unique()->values()
-    );
+    $since = now()->subDays(self::IP_TYPE_DAYS)->toDateTimeString();
+    $fresh = $ips->filter(fn ($r) => $r->ip && $r->last_seen >= $since)->take(self::IP_TYPE_MAX)->pluck('ip')
+      ->push($row->last_ip)->push($row->online_ip)->filter()->unique();
+    $all = collect($ipList)->merge($sessions->pluck('ip'))->push($row->online_ip)->filter()->unique();
+    $ipInfo = $rep->lookupMany($fresh) + $rep->lookupMany($all->diff($fresh), false);
 
     return [
       'success' => true,
       'ip_info' => (object) $ipInfo,
       'ip_info_enabled' => $rep->enabled(),
+      'ip_info_days' => self::IP_TYPE_DAYS,
+      'ip_info_max' => self::IP_TYPE_MAX,
       'player' => [
         'player_id'    => $id,
         'username'     => $row->username,
@@ -364,6 +370,27 @@ class PlayersController extends AdminBaseController
       'list'    => $list,
     ];
   }
+
+  /**
+   * Einstufung einer einzelnen IP (private / VPN / …) – bei explizitem Klick,
+   * auch für IPs, die in den Player-Details nicht automatisch geprüft werden.
+   */
+  public function ipType(Request $request)
+  {
+    $ip = trim((string) $request->query('ip', ''));
+    if (!filter_var($ip, FILTER_VALIDATE_IP)) return ['success' => false, 'msg' => 'Invalid IP.'];
+    $rep = app(IpReputationService::class);
+    return [
+      'success' => true,
+      'ip'      => $ip,
+      'ip_type' => $rep->lookupMany([$ip])[$ip] ?? null,
+      'enabled' => $rep->enabled(),
+    ];
+  }
+
+  /** Player-Details: nur IPs der letzten N Tage (max. M) bei ipapi.is nachschlagen. */
+  private const IP_TYPE_DAYS = 7;
+  private const IP_TYPE_MAX  = 25;
 
   /** Bot-Konten neben dem Admin-Bot (PTH_ADMIN_BOT_NICK), die ebenfalls ausgeblendet werden. */
   private const BOT_NICKS = ['bbcbot'];
