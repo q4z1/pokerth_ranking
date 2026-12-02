@@ -12,6 +12,9 @@ use App\Models\SuspendedNickname;
 
 class PlayerController extends Controller
 {
+  /** Per-player season caches (ranking/pos/stats): 30 days. */
+  private const SEASON_CACHE_TTL = 2592000;
+
   private $seasons = [];
 
   public function __construct()
@@ -98,8 +101,11 @@ class PlayerController extends Controller
     // verschwindende Verzeichnis gestolpert und mit 500 abgebrochen.
     // Was tatsächlich veraltet, ist die Season-Liste – die räumt jetzt
     // SeasonSwitch ab.
+    // 30 Tage statt forever: pro Spieler x Season entstehen drei Dateien
+    // (meist null = nicht dabei), Crawler rufen zehntausende Spieler auf und
+    // der File-Cache räumt nie selbst auf → cache:prune-file löscht abgelaufene.
     try {
-      $player->ranking = Cache::rememberForever("{$player->player_id}_{$season}_ranking", function () use ($season, $player, $seasonsDb) {
+      $player->ranking = Cache::remember("{$player->player_id}_{$season}_ranking", self::SEASON_CACHE_TTL, function () use ($season, $player, $seasonsDb) {
         return DB::table("{$seasonsDb}.{$season}_player_ranking")
           ->selectRaw('*')
           ->where('player_id', $player->player_id)->first();
@@ -109,7 +115,7 @@ class PlayerController extends Controller
     }
     if(!is_null($player->ranking) && $player->ranking->season_games > 0){
       try {
-        $pos = Cache::rememberForever("{$player->player_id}_{$season}_pos", function () use ($season, $player, $seasonsDb) {
+        $pos = Cache::remember("{$player->player_id}_{$season}_pos", self::SEASON_CACHE_TTL, function () use ($season, $player, $seasonsDb) {
             return DB::table("{$seasonsDb}.{$season}_player_ranking")
               ->selectRaw('*')
               ->where([
@@ -117,7 +123,7 @@ class PlayerController extends Controller
                 ['final_score', '>=', $player->ranking->final_score],
               ])->orderBy('final_score', 'DESC')->count();
         });
-        $stats = Cache::rememberForever("{$player->player_id}_{$season}_stats", function () use ($season, $player, $seasonsDb) {
+        $stats = Cache::remember("{$player->player_id}_{$season}_stats", self::SEASON_CACHE_TTL, function () use ($season, $player, $seasonsDb) {
           $aGames = DB::table("{$seasonsDb}.{$season}_game_has_player")
             ->selectRaw('*')
             ->where('player_idplayer', $player->player_id)

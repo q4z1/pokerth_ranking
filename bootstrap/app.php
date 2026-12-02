@@ -56,6 +56,9 @@ return Application::configure(basePath: dirname(__DIR__))
         // GeoIP-Datenbank fürs Admin-Backend (DB-IP City Lite, erscheint
         // monatlich). Täglich prüfen; lädt nur, wenn der Monat neu ist.
         $schedule->command('geoip:update')->cron('10 5 * * *')->withoutOverlapping();
+        // Der File-Cache löscht abgelaufene Einträge nie selbst (nur beim
+        // erneuten Lesen desselben Keys) – täglich abgelaufene Dateien entfernen.
+        $schedule->command('cache:prune-file')->cron('25 5 * * *')->withoutOverlapping();
 
         // Backup (loest ~/.local/bin/backup.sh + automysqlbackup ab, Details im
         // Doc-Block von App\Console\Commands\Backup). Alle 4 h nur DB-Dump,
