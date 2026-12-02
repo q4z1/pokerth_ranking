@@ -52,6 +52,9 @@ class CollusionDetector
      */
     protected const IDENTITY_MAX_ACCOUNTS = 3;
 
+    /** Password shared by more accounts than this (globally) = trivial, ignored. */
+    protected const MAX_PW_GROUP = 6;
+
     /**
      * The two expensive queries (co-table pairs over live + LIST_SEASONS
      * archived seasons ~7 s, global IP account counts) do not depend on the
@@ -524,7 +527,7 @@ class CollusionDetector
                 $size = [];
                 foreach ($members as $r) $size[$r->password] = ($size[$r->password] ?? 0) + 1;
                 foreach ($members as $r) {
-                    if ($size[$r->password] <= 6) $next[(int) $r->player_id] = true;
+                    if ($size[$r->password] <= self::MAX_PW_GROUP) $next[(int) $r->player_id] = true;
                 }
             }
             foreach ($botIds as $b) unset($next[$b]);
@@ -595,17 +598,35 @@ class CollusionDetector
         return $counts;
     }
 
-    /** player_id => sha256(plaintext password) | null. Plaintext is never returned. */
+    /**
+     * player_id => sha256(plaintext password) | null. Plaintext is never
+     * returned. A password used by more than MAX_PW_GROUP accounts in the
+     * whole player table is a trivial one (largest group: 92 accounts) and
+     * yields null - it proves nothing about one person.
+     */
     protected function passwordHashes(array $ids): array
     {
         $key = $this->aesKey();
-        if ($key === null) return [];
+        if ($key === null || !$ids) return [];
         $idPh = implode(',', array_fill(0, count($ids), '?'));
-        $out = [];
-        foreach (DB::select(
+        $rows = DB::select(
             "SELECT player_id, password FROM player WHERE player_id IN ($idPh) AND password IS NOT NULL",
             $ids
-        ) as $r) {
+        );
+
+        // Global group size per blob (ECB: same password = same bytes).
+        $size = [];
+        $blobs = array_values(array_unique(array_map(fn ($r) => $r->password, $rows)));
+        foreach (array_chunk($blobs, 500) as $chunk) {
+            foreach (DB::table('player')->whereIn('password', $chunk)
+                ->groupBy('password')->selectRaw('password, COUNT(*) AS n')->get() as $g) {
+                $size[$g->password] = (int) $g->n;
+            }
+        }
+
+        $out = [];
+        foreach ($rows as $r) {
+            if (($size[$r->password] ?? 0) > self::MAX_PW_GROUP) { $out[(int) $r->player_id] = null; continue; }
             $pt = openssl_decrypt($r->password, 'aes-128-ecb', $key, OPENSSL_RAW_DATA);
             $out[(int) $r->player_id] = $pt === false ? null : hash('sha256', $pt);
         }
@@ -877,8 +898,6 @@ class CollusionDetector
         foreach ($ids as $id) {
             if (($pwByPlayer[$id] ?? null) !== null) $byPw[$pwByPlayer[$id]][] = $id;
         }
-        // A password used by many accounts is a trivial one, not one person.
-        $byPw = array_filter($byPw, fn ($g) => count($g) <= 6);
         foreach ([$byIp, $byPw] as $groups) {
             foreach ($groups as $g) {
                 for ($i = 1, $n = count($g); $i < $n; $i++) $links[] = ['a' => $g[0], 'b' => $g[$i]];
