@@ -60,6 +60,11 @@
                                 VPN-only IPs
                             </el-tag>
                         </el-tooltip>
+                        <el-tooltip v-if="onlyTimeSeparatedIps(ring.shared_ips, ring.ip_gaps)" content="Every shared IP was used by the accounts only more than 24 h apart – may be provider address reuse (mobile/dynamic) instead of one person. Weigh it yourself." placement="top">
+                            <el-tag type="warning" effect="plain" round disable-transitions>
+                                IPs only time-separated
+                            </el-tag>
+                        </el-tooltip>
                         <el-tag v-if="ring.top_rank" type="warning" effect="dark" round disable-transitions>
                             best rank #{{ ring.top_rank }}
                         </el-tag>
@@ -121,7 +126,7 @@
                     </el-table-column>
                 </el-table>
 
-                <shared-ips :ips="ring.shared_ips" :info="ipInfo" :enabled="ipInfoEnabled" />
+                <shared-ips :ips="ring.shared_ips" :info="ipInfo" :enabled="ipInfoEnabled" :gaps="ring.ip_gaps || {}" />
             </el-card>
         </div>
     </admin-panel>
@@ -130,7 +135,7 @@
 <script>
 import AdminPanel from './AdminPanel.vue'
 import PlayerRef from './PlayerRef.vue'
-import SharedIps, { onlyAnonymousIps } from './SharedIps.vue'
+import SharedIps, { onlyAnonymousIps, onlyTimeSeparatedIps } from './SharedIps.vue'
 import { apiGet, apiPost, confirmAction, formatDateTime, notice, reportError } from '../admin/adminUtils.js'
 
 const SINCE_DAYS = { day: 1, '48h': 2, week: 7, month: 30, year: 365 }
@@ -167,6 +172,7 @@ export default {
     methods: {
         formatDateTime,
         onlyAnonymousIps,
+        onlyTimeSeparatedIps,
         confidenceType(c) {
             return { high: 'danger', medium: 'warning', review: 'info' }[c] || 'info'
         },

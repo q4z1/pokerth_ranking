@@ -639,7 +639,9 @@ class BbcCollusionDetector extends CollusionDetector
             'shared_tables'  => $tables,
             'top2_together'  => $top2,
             'last_seen'      => $lastSeen,
-            'shared_ips'     => array_values(array_slice(array_keys($ips), 0, 20)),
+            'shared_ips'     => $sharedList = array_values(array_slice(array_keys($ips), 0, 20)),
+            // PokerTH sessions only: shoutbox/registration IPs have no times here.
+            'ip_gaps'        => $this->ipTimeGaps($sharedList, array_values(array_intersect_key($rankingId, array_flip($memberIds)))),
             'pw_match'       => $pwMatch,
             'name_similar'   => $nameSim,
             'shout_aliases'  => array_slice($aliases, 0, 30),

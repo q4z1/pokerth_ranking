@@ -860,7 +860,8 @@ class CollusionDetector
             'shared_tables_all' => $tablesAll,
             'last_seen'     => $lastSeen,
             'recent_games'  => $recent, // [{name, start_time}], newest first, last 72 h
-            'shared_ips'    => array_values(array_slice(array_keys($ips), 0, 20)),
+            'shared_ips'    => $sharedList = array_values(array_slice(array_keys($ips), 0, 20)),
+            'ip_gaps'       => $this->ipTimeGaps($sharedList, $memberIds),
             'min_ip_accounts' => $minAccts,
             'indirect_pairs' => $indirect, // [nickA, nickB, tables]: same table, linked only via the ring
             'pw_match'      => $pwMatch,
@@ -898,6 +899,53 @@ class CollusionDetector
             $bind
         ) as $r) {
             $out[] = ['name' => (string) ($r->name ?? ('#' . $r->game_idgame)), 'start_time' => (string) $r->start_time];
+        }
+        return $out;
+    }
+
+    /**
+     * For each shared IP: the smallest time gap in hours between sessions of
+     * two DIFFERENT accounts on it (0 = online at the same time). A large gap
+     * fits an address the provider handed out again (mobile CGNAT, dynamic
+     * DSL) rather than one person - a hint for the admin, not a filter.
+     * null = not determinable (session log only since Aug 2026).
+     *
+     * @return array<string,?int>
+     */
+    protected function ipTimeGaps(array $ips, array $playerIds): array
+    {
+        $out = array_fill_keys($ips, null);
+        $playerIds = array_values(array_filter(array_map('intval', $playerIds)));
+        if (!$ips || count($playerIds) < 2) return $out;
+
+        $ipPh = implode(',', array_fill(0, count($ips), 'INET6_ATON(?)'));
+        $pPh  = implode(',', array_fill(0, count($playerIds), '?'));
+        $iv = []; // ip => player => [[from, to], ...]
+        foreach (DB::select(
+            "SELECT INET6_NTOA(ip) AS ip, player_id, connected_at, disconnected_at FROM server_session
+              WHERE ip IN ($ipPh) AND player_id IN ($pPh)",
+            array_merge($ips, $playerIds)
+        ) as $r) {
+            $from = (int) strtotime((string) $r->connected_at);
+            $to   = $r->disconnected_at !== null ? (int) strtotime((string) $r->disconnected_at) : $from;
+            $iv[$r->ip][(int) $r->player_id][] = [$from, $to];
+        }
+        foreach ($iv as $ip => $byPlayer) {
+            if (count($byPlayer) < 2) continue;
+            $min = null;
+            $players = array_keys($byPlayer);
+            for ($i = 0; $i < count($players); $i++) {
+                for ($j = $i + 1; $j < count($players); $j++) {
+                    foreach ($byPlayer[$players[$i]] as [$a0, $a1]) {
+                        foreach ($byPlayer[$players[$j]] as [$b0, $b1]) {
+                            $gap = max(0, max($a0, $b0) - min($a1, $b1));
+                            $min = $min === null ? $gap : min($min, $gap);
+                            if ($min === 0) break 4;
+                        }
+                    }
+                }
+            }
+            $out[$ip] = $min === null ? null : (int) round($min / 3600);
         }
         return $out;
     }
