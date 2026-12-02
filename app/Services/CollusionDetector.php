@@ -88,6 +88,12 @@ class CollusionDetector
     /** Max accounts pulled in when expanding a searched player's links. */
     private const FOCUS_MAX_ACCOUNTS = 300;
 
+    /**
+     * Link hops for a player search. 2 was too few: in the list a ring is any
+     * chain of linked seats (Saxe -> Sleepy Wonder -> patcher -> crusader).
+     */
+    private const FOCUS_MAX_HOPS = 6;
+
     /** game_has_player tables the current run reads (live first). */
     private array $ghpTables = ['game_has_player'];
 
@@ -123,8 +129,9 @@ class CollusionDetector
         //    Always over the FULL history: the time window only decides which
         //    rings were active recently (see below), never who belongs to them -
         //    otherwise a recent ring loses the older nicks of the same person.
+        $linked = $focusMode ? $this->linkedAccounts($focusId, $ipMaxAccounts, $botIds) : [];
         $pairs = $focusMode
-            ? $this->coTablePairs($minTables, $botIds, $this->linkedAccounts($focusId, $ipMaxAccounts, $botIds))
+            ? $this->coTablePairs($minTables, $botIds, $linked)
             : $this->cachedPairs($minTables, $botIds, $fresh);
         if (!$pairs) {
             return ['rings' => [], 'total' => 0, 'params' => $this->params($days, $minTables, $ipMaxAccounts, $focusId)];
@@ -139,6 +146,10 @@ class CollusionDetector
             $ids[(int) $a] = true; $ids[(int) $b] = true;
         }
         $ids = array_map('intval', array_keys($ids));
+        // Search: the linked accounts without a shared table still chain the
+        // identity (Rogue + Peekaboo only link through three such accounts).
+        // In the list they are in $ids anyway via tables with other players.
+        if ($linked) $ids = array_values(array_unique(array_merge($ids, $linked)));
 
         $ipByPlayer = $this->ipSets($ids, $botIds);          // player_id => [ip => true]
         $ipAccounts = $this->cachedIpAccountCounts($ipByPlayer, $botIds, $fresh); // ip => #distinct accounts (global)
@@ -507,7 +518,7 @@ class CollusionDetector
     }
 
     /**
-     * Accounts linked to $focusId (incl. itself): two hops over private IPs
+     * Accounts linked to $focusId (incl. itself): up to FOCUS_MAX_HOPS hops over private IPs
      * (<= $ipMax accounts) and identical passwords (groups <= 6).
      *
      * @return int[]
@@ -516,7 +527,7 @@ class CollusionDetector
     {
         $found = [$focusId => true];
         $frontier = [$focusId];
-        for ($hop = 0; $hop < 2 && $frontier && count($found) < self::FOCUS_MAX_ACCOUNTS; $hop++) {
+        for ($hop = 0; $hop < self::FOCUS_MAX_HOPS && $frontier && count($found) < self::FOCUS_MAX_ACCOUNTS; $hop++) {
             $next = [];
             $ipSets = $this->ipSets($frontier, $botIds);
             $counts = $this->ipAccountCounts($ipSets, $botIds);
