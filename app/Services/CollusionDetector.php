@@ -278,7 +278,7 @@ class CollusionDetector
         // Table set in the key: a season switch yields a new key by itself.
         $key = 'collusion:pairs:' . $minTables . ':' . implode(',', $botIds) . ':' . md5(implode(',', $this->ghpTables));
         if ($fresh) Cache::forget($key);
-        return Cache::remember($key, self::CACHE_TTL, fn () => $this->coTablePairs($minTables, $botIds));
+        return Cache::remember($key, self::CACHE_TTL, fn () => $this->listPairs($minTables, $botIds));
     }
 
     /**
@@ -329,6 +329,103 @@ class CollusionDetector
         }
         if ($seasons !== null) $archived = array_slice($archived, 0, $seasons);
         return array_merge(['game_has_player'], $archived);
+    }
+
+    /**
+     * Ring-list pairs: live season (self-join) + permanent aggregates of the
+     * archived seasons in $this->ghpTables (collusion_pair_archive), summed
+     * per pair. ~2 s instead of ~7 s for a self-join over all five tables.
+     *
+     * @return string[] packed "p1|p2|tables|last_seen"
+     */
+    private function listPairs(int $minTables, array $botIds): array
+    {
+        $seasons = [];
+        foreach ($this->ghpTables as $tbl) {
+            if (preg_match('/`(\d{4}_\d+)_game_has_player`$/', $tbl, $m)) $seasons[] = $m[1];
+        }
+        if (!$seasons || !$this->ensureArchive($seasons)) {
+            return $this->coTablePairs($minTables, $botIds); // fallback: raw tables
+        }
+
+        // Live part: only games after the newest archived season (games that
+        // were still running at the switch are counted in that archive).
+        $liveFrom = (int) DB::selectOne(
+            "SELECT COALESCE(MAX(game_idgame), 0) AS m FROM pokerth_seasons.`{$seasons[0]}_game_has_player`"
+        )->m;
+
+        $botPh = implode(',', array_fill(0, count($botIds), '?'));
+        $sPh   = implode(',', array_fill(0, count($seasons), '?'));
+        $out = [];
+        foreach (DB::cursor(
+            "SELECT p1, p2, SUM(tables) AS tables, MAX(last_seen) AS last_seen FROM (
+                SELECT p1, p2, tables, last_seen FROM collusion_pair_archive WHERE season IN ($sPh)
+                UNION ALL
+                SELECT a.player_idplayer, b.player_idplayer, COUNT(DISTINCT a.game_idgame), MAX(a.start_time)
+                  FROM game_has_player a
+                  JOIN game_has_player b ON b.game_idgame = a.game_idgame AND b.player_idplayer > a.player_idplayer
+                 WHERE a.game_idgame > ?
+                 GROUP BY a.player_idplayer, b.player_idplayer
+             ) u
+             WHERE p1 NOT IN ($botPh) AND p2 NOT IN ($botPh)
+             GROUP BY p1, p2
+            HAVING tables >= ?",
+            array_merge($seasons, [$liveFrom], $botIds, $botIds, [$minTables])
+        ) as $p) {
+            $out[] = $p->p1 . '|' . $p->p2 . '|' . $p->tables . '|' . ($p->last_seen ?? '');
+        }
+        return $out;
+    }
+
+    /**
+     * Makes sure collusion_pair_archive holds the pair aggregates of these
+     * archived seasons (finished seasons never change: built once, kept
+     * until they drop out of the list window).
+     *
+     * Each game is counted in ONE season: the one whose game-id range it
+     * started in (>= the season's first finished game). Games without
+     * end_time survive every switch and were copied into every later
+     * snapshot again - this rule counts them once.
+     */
+    private function ensureArchive(array $seasons): bool
+    {
+        try {
+            $built = DB::table('collusion_archive_season')->pluck('season')->all();
+        } catch (\Throwable $e) {
+            return false; // migration not run
+        }
+        if (!array_diff($seasons, $built)) return true;
+
+        return (bool) Cache::lock('collusion:archive-build', 600)->block(300, function () use ($seasons) {
+            $built = DB::table('collusion_archive_season')->pluck('season')->all();
+            foreach (array_diff($seasons, $built) as $season) {
+                if (!preg_match('/^\d{4}_\d+$/', $season)) continue;
+                $tbl = "pokerth_seasons.`{$season}_game_has_player`";
+                $from = (int) DB::selectOne("SELECT COALESCE(MIN(game_idgame), 0) AS m FROM $tbl WHERE end_time IS NOT NULL")->m;
+                DB::table('collusion_pair_archive')->where('season', $season)->delete();
+                DB::statement(
+                    "INSERT INTO collusion_pair_archive (season, p1, p2, tables, last_seen)
+                     SELECT ?, a.player_idplayer, b.player_idplayer, COUNT(DISTINCT a.game_idgame), MAX(a.start_time)
+                       FROM $tbl a
+                       JOIN $tbl b ON b.game_idgame = a.game_idgame AND b.player_idplayer > a.player_idplayer
+                      WHERE a.game_idgame >= ?
+                      GROUP BY a.player_idplayer, b.player_idplayer",
+                    [$season, $from]
+                );
+                DB::table('collusion_archive_season')->insert([
+                    'season'   => $season,
+                    'pairs'    => DB::table('collusion_pair_archive')->where('season', $season)->count(),
+                    'built_at' => now(),
+                ]);
+            }
+            // Seasons that left the list window: free the space.
+            $old = DB::table('collusion_archive_season')->whereNotIn('season', $seasons)->pluck('season')->all();
+            if ($old) {
+                DB::table('collusion_pair_archive')->whereIn('season', $old)->delete();
+                DB::table('collusion_archive_season')->whereIn('season', $old)->delete();
+            }
+            return true;
+        });
     }
 
     /**
