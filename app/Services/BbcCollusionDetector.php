@@ -146,6 +146,7 @@ class BbcCollusionDetector extends CollusionDetector
                 'reg_link' => $weak && !$linked($shIp['min']) && !$linked($shFp['min']),
                 'reg_min' => min($anyIp['min'] ?? PHP_INT_MAX, $anyFp['min'] ?? PHP_INT_MAX),
                 'bbc_ips' => $anyIp['shared'],
+                'shout_ips' => $shIp['shared'],
                 'pth_ip_min' => $pthIp['min'], 'pth_ips' => $pthIp['shared'],
                 'pw_match' => $pwMatch,
                 'concurrent' => $conc,
@@ -390,7 +391,7 @@ class BbcCollusionDetector extends CollusionDetector
         $theirs = fn (string $ip, array $own, array $partner, int $t) => isset($partner[$ip]) && $rare($ip)
             && $this->near([$t, $t], $partner[$ip], $partnerWin)
             && ($partner[$ip][2] ?? 0) > ($own[$ip][2] ?? 0);
-        $hits = 0; $example = null;
+        $hits = 0; $example = null; $ips = [];
         foreach ($times as $t) {
             $onA = $activeAt($sesA, $t);
             $onB = $activeAt($sesB, $t);
@@ -398,20 +399,21 @@ class BbcCollusionDetector extends CollusionDetector
 
             $hit = null;
             foreach ($onA as $x) foreach ($onB as $y) {
-                if ($x['ip'] === $y['ip'] && $rare($x['ip'])) { $hit = "both on {$x['ip']}"; break 2; }
+                if ($x['ip'] === $y['ip'] && $rare($x['ip'])) { $hit = "both on {$x['ip']}"; $hitIp = $x['ip']; break 2; }
             }
             if ($hit === null) foreach ($onA as $x) {
-                if ($theirs($x['ip'], $ipsA, $ipsB, $t)) { $hit = "$nickA on {$nickB}'s IP {$x['ip']}"; break; }
+                if ($theirs($x['ip'], $ipsA, $ipsB, $t)) { $hit = "$nickA on {$nickB}'s IP {$x['ip']}"; $hitIp = $x['ip']; break; }
             }
             if ($hit === null) foreach ($onB as $y) {
-                if ($theirs($y['ip'], $ipsB, $ipsA, $t)) { $hit = "$nickB on {$nickA}'s IP {$y['ip']}"; break; }
+                if ($theirs($y['ip'], $ipsB, $ipsA, $t)) { $hit = "$nickB on {$nickA}'s IP {$y['ip']}"; $hitIp = $y['ip']; break; }
             }
             if ($hit !== null) {
                 $hits++;
+                $ips[$hitIp] = true;
                 $example ??= date('Y-m-d H:i', $t) . ': ' . $hit;
             }
         }
-        return $hits ? ['games' => $hits, 'example' => $example] : null;
+        return $hits ? ['games' => $hits, 'example' => $example, 'ips' => array_keys($ips)] : null;
     }
 
     /** Only public addresses: docker/LAN (e.g. 172.30.0.6 = proxy) would link everyone. */
@@ -464,9 +466,27 @@ class BbcCollusionDetector extends CollusionDetector
             }
         }
         $out = [];
+        $missing = [];
         foreach ($nicks as $id => $n) {
             $k = mb_strtolower($n);
             if (isset($byNick[$k])) $out[$id] = $byNick[$k];
+            else $missing[$id] = $n;
+        }
+
+        // Self-deleted accounts (username now deleted_<id>): the original nick
+        // lives on in suspended_nicknames. Without this, a deleted nick loses
+        // its PokerTH IPs/password and drops out of its ring.
+        if ($missing) {
+            $variants = [];
+            foreach ($missing as $n) { $variants[] = $n; $variants[] = htmlspecialchars($n, ENT_QUOTES); }
+            $deleted = [];
+            foreach ($this->deletedIdsByNick($variants) as $k => $pid) {
+                $deleted[mb_strtolower(html_entity_decode($k, ENT_QUOTES))] = $pid;
+            }
+            foreach ($missing as $id => $n) {
+                $k = mb_strtolower($n);
+                if (isset($deleted[$k])) $out[$id] = $deleted[$k];
+            }
         }
         return $out;
     }
@@ -477,6 +497,7 @@ class BbcCollusionDetector extends CollusionDetector
         foreach (DB::table('player')->whereIn('player_id', $ids)->get(['player_id', 'username', 'last_login', 'active']) as $r) {
             $out[(int) $r->player_id] = $r;
         }
+        $this->markDeleted($out);
         return $out;
     }
 
@@ -517,7 +538,10 @@ class BbcCollusionDetector extends CollusionDetector
             $lastSeen = $lastSeen === null ? $e['last_seen'] : max($lastSeen, $e['last_seen']);
             $pwMatch  = $pwMatch || $e['pw_match'];
             $nameSim  = $nameSim || $e['name_similar'];
+            // Every IP behind a link, so the VPN / proxy / private check sees them.
             foreach ($e['pth_ips'] as $ip) $ips[$ip] = true;
+            foreach ($e['shout_ips'] as $ip) $ips[$ip] = true;
+            foreach ($e['concurrent']['ips'] ?? [] as $ip) $ips[$ip] = true;
             if ($strong) foreach ($e['bbc_ips'] as $ip) $ips[$ip] = true;
         }
         // Strong evidence first in the list.
@@ -581,9 +605,11 @@ class BbcCollusionDetector extends CollusionDetector
                 'bbc_id'     => $id,
                 'nickname'   => $nicks[$id] ?? '?',
                 'player_id'  => $rid,
-                'username'   => $m->username ?? ($nicks[$id] ?? '?'),
+                'username'   => ($m !== null && $m->deleted) ? ($nicks[$id] ?? $m->nickname) : ($m->username ?? ($nicks[$id] ?? '?')),
+                'account'    => $m->username ?? null,
                 'exists'     => $m !== null,
-                'banned'     => $m !== null && (int) $m->active === self::BANNED,
+                'deleted'    => $m !== null && $m->deleted,
+                'banned'     => $m !== null && ($m->deleted ? (bool) $m->was_banned : (int) $m->active === self::BANNED),
                 'last_login' => $m->last_login ?? null,
                 'pth_ips'    => $rid !== null ? count($ipByPlayer[$rid] ?? []) : 0,
                 'bbc_ips'    => count($bbcIps["p:$id"] ?? []),

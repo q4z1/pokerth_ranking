@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -44,6 +45,21 @@ class CollusionDetector
 
     protected const BANNED = 4; // ReportStats::PLAYER_BANNED
 
+    /**
+     * Indirect linkage (see identityRoots): only IPs this rare (or a shared
+     * password) chain accounts into one identity, so CGNAT/VPN-exit pools
+     * cannot snowball into giant rings.
+     */
+    protected const IDENTITY_MAX_ACCOUNTS = 3;
+
+    /**
+     * The two full-history queries (co-table pairs, global IP account counts)
+     * take ~1.7 s of ~2 s and do not depend on the time window, so they are
+     * cached. Ban state, ranks, passwords and the per-window table counts stay
+     * live. 'fresh' => true (refresh button) rebuilds them.
+     */
+    protected const CACHE_TTL = 900;
+
     /** Confidence ordering for the --confidence filter (higher = stronger). */
     protected const CONFIDENCE_ORDER = ['review' => 1, 'medium' => 2, 'high' => 3];
 
@@ -59,6 +75,7 @@ class CollusionDetector
         $limit         = max(1, (int) ($opts['limit'] ?? 100));
         $focusId       = $this->resolvePlayer($opts['player'] ?? null);
         $minConfRank   = self::CONFIDENCE_ORDER[$opts['minConfidence'] ?? ''] ?? 0;
+        $fresh         = (bool) ($opts['fresh'] ?? false);
 
         $botIds = $this->botIds();
 
@@ -66,7 +83,10 @@ class CollusionDetector
         //    The focus does NOT filter here - otherwise members that only link
         //    to the focus account through a third party (e.g. the central nick)
         //    would be lost. It is applied to the finished rings instead.
-        $pairs = $this->coTablePairs($days, $minTables, $botIds);
+        //    Always over the FULL history: the time window only decides which
+        //    rings were active recently (see below), never who belongs to them -
+        //    otherwise a recent ring loses the older nicks of the same person.
+        $pairs = $this->cachedPairs($minTables, $botIds, $fresh);
         if (!$pairs) {
             return ['rings' => [], 'total' => 0, 'params' => $this->params($days, $minTables, $ipMaxAccounts, $focusId)];
         }
@@ -77,12 +97,20 @@ class CollusionDetector
         $ids = array_map('intval', array_keys($ids));
 
         $ipByPlayer = $this->ipSets($ids, $botIds);          // player_id => [ip => true]
-        $ipAccounts = $this->ipAccountCounts($ipByPlayer, $botIds); // ip => #distinct accounts (global)
+        $ipAccounts = $this->cachedIpAccountCounts($ipByPlayer, $botIds, $fresh); // ip => #distinct accounts (global)
         $pwByPlayer = $this->passwordHashes($ids);           // player_id => sha256(plaintext) | null
         $meta       = $this->playerMeta($ids);               // player_id => {username,last_login,active}
+        $this->markDeleted($meta);                           // + deleted / nickname / was_banned
 
-        // 2) Only IP-linked (or password-equal) pairs become edges.
+        // Identity clusters: accounts chained by rare IPs / same password,
+        // regardless of tables. Two seats of one person often share no IP with
+        // EACH OTHER (separate VPN per seat), only with the person's main nicks.
+        $identity = $this->identityRoots($ids, $ipByPlayer, $ipAccounts, $pwByPlayer);
+
+        // 2) Only IP-linked (or password-equal) pairs become edges - directly,
+        //    or indirectly through the same identity cluster.
         $edges = [];
+        $edgeKey = [];
         foreach ($pairs as $p) {
             $a = (int) $p->p1; $b = (int) $p->p2;
             $sharedIps = array_keys(array_intersect_key($ipByPlayer[$a] ?? [], $ipByPlayer[$b] ?? []));
@@ -98,22 +126,68 @@ class CollusionDetector
             $pwMatch = isset($pwByPlayer[$a], $pwByPlayer[$b])
                 && $pwByPlayer[$a] !== null && $pwByPlayer[$a] === $pwByPlayer[$b];
 
-            if (!$ipLinked && !$pwMatch) {
+            $indirect = !$ipLinked && !$pwMatch
+                && isset($identity[$a], $identity[$b]) && $identity[$a] === $identity[$b];
+            if (!$ipLinked && !$pwMatch && !$indirect) {
                 continue; // table overlap without linkage -> not a candidate
             }
 
-            $nameSim = $this->nameSimilar($meta[$a]->username ?? '', $meta[$b]->username ?? '');
+            $nameSim = $this->nameSimilar($meta[$a]->nickname ?? '', $meta[$b]->nickname ?? '');
 
             $edges[] = [
                 'a' => $a, 'b' => $b,
                 'tables' => (int) $p->tables,
                 'last_seen' => $p->last_seen,
-                'shared_ips' => $sharedIps,
-                'min_ip_accounts' => $minAccts,
+                'shared_ips' => $ipLinked ? $sharedIps : [],
+                'min_ip_accounts' => $ipLinked ? $minAccts : null,
                 'ip_linked' => $ipLinked,
                 'pw_match' => $pwMatch,
                 'name_similar' => $nameSim,
+                'indirect' => $indirect,
             ];
+            $edgeKey["$a-$b"] = true;
+        }
+
+        // Link-only edges inside an identity cluster between accounts that have
+        // table edges: they join e.g. the two indirectly linked seats with the
+        // main nicks they share IPs with, and carry those IPs / pw into the ring.
+        $byRoot = [];
+        foreach ($edges as $e) {
+            foreach ([$e['a'], $e['b']] as $n) {
+                if (isset($identity[$n])) $byRoot[$identity[$n]][$n] = true;
+            }
+        }
+        foreach ($byRoot as $set) {
+            $nodes = array_keys($set);
+            sort($nodes);
+            $cnt = count($nodes);
+            if ($cnt < 2 || $cnt > 50) continue;
+            for ($i = 0; $i < $cnt; $i++) {
+                for ($j = $i + 1; $j < $cnt; $j++) {
+                    $a = $nodes[$i]; $b = $nodes[$j];
+                    if (isset($edgeKey["$a-$b"])) continue;
+                    $shared = [];
+                    foreach (array_intersect_key($ipByPlayer[$a] ?? [], $ipByPlayer[$b] ?? []) as $ip => $_) {
+                        if (($ipAccounts[$ip] ?? PHP_INT_MAX) <= self::IDENTITY_MAX_ACCOUNTS) $shared[] = $ip;
+                    }
+                    $pw = isset($pwByPlayer[$a], $pwByPlayer[$b]) && $pwByPlayer[$a] === $pwByPlayer[$b];
+                    if (!$shared && !$pw) continue;
+                    $min = null;
+                    foreach ($shared as $ip) $min = $min === null ? $ipAccounts[$ip] : min($min, $ipAccounts[$ip]);
+                    $edges[] = [
+                        'a' => $a, 'b' => $b,
+                        'tables' => 0,
+                        'last_seen' => null,
+                        'shared_ips' => $shared,
+                        'min_ip_accounts' => $min,
+                        'ip_linked' => (bool) $shared,
+                        'pw_match' => $pw,
+                        'name_similar' => $this->nameSimilar($meta[$a]->nickname ?? '', $meta[$b]->nickname ?? ''),
+                        'indirect' => false,
+                        'link_only' => true,
+                    ];
+                }
+            }
         }
         if (!$edges) {
             return ['rings' => [], 'total' => 0, 'params' => $this->params($days, $minTables, $ipMaxAccounts, $focusId)];
@@ -133,7 +207,11 @@ class CollusionDetector
         // Describe + score the rings.
         $out = [];
         foreach ($rings as $memberIds) {
-            $out[] = $this->describeRing($memberIds, $edges, $meta, $ipByPlayer, $ipAccounts, $pwByPlayer, $ranking, $days, $botIds);
+            $ring = $this->describeRing($memberIds, $edges, $meta, $ipByPlayer, $ipAccounts, $pwByPlayer, $ranking, $days, $botIds);
+            // Time window: keep the ring only if >= 2 members shared a ranked
+            // table inside it.
+            if ($days !== null && $ring['shared_tables'] < 1) continue;
+            $out[] = $ring;
         }
 
         // Sort by priority: best (lowest) member rank first - a ring with a
@@ -162,6 +240,48 @@ class CollusionDetector
             'total'  => $total,
             'params' => $this->params($days, $minTables, $ipMaxAccounts, $focusId),
         ];
+    }
+
+    /** Full-history co-table pairs, cached compactly as [p1, p2, tables, last_seen]. */
+    private function cachedPairs(int $minTables, array $botIds, bool $fresh): array
+    {
+        $key = 'collusion:pairs:' . $minTables . ':' . implode(',', $botIds);
+        if ($fresh) Cache::forget($key);
+        $rows = Cache::remember($key, self::CACHE_TTL, fn () => array_map(
+            fn ($p) => [(int) $p->p1, (int) $p->p2, (int) $p->tables, $p->last_seen],
+            $this->coTablePairs(null, $minTables, $botIds)
+        ));
+        return array_map(
+            fn ($r) => (object) ['p1' => $r[0], 'p2' => $r[1], 'tables' => $r[2], 'last_seen' => $r[3]],
+            $rows
+        );
+    }
+
+    /**
+     * Global account count per IP, cached as one ip => count map. IPs not in
+     * the cache yet (new sessions) are counted on the fly and merged in.
+     */
+    private function cachedIpAccountCounts(array $ipByPlayer, array $botIds, bool $fresh): array
+    {
+        $key = 'collusion:ipcounts:' . implode(',', $botIds);
+        $cached = $fresh ? [] : (array) Cache::get($key, []);
+
+        $missing = [];
+        foreach ($ipByPlayer as $pid => $set) {
+            foreach ($set as $ip => $_) {
+                if (!isset($cached[$ip])) $missing[$pid][$ip] = true;
+            }
+        }
+        if ($missing || $fresh) {
+            $cached = array_merge($cached, $this->ipAccountCounts($missing, $botIds));
+            Cache::put($key, $cached, self::CACHE_TTL);
+        }
+
+        $out = [];
+        foreach ($ipByPlayer as $set) {
+            foreach ($set as $ip => $_) $out[$ip] = $cached[$ip];
+        }
+        return $out;
     }
 
     /** Pairs at the same ranked table (self-join over game_has_player). */
@@ -311,6 +431,22 @@ class CollusionDetector
         return $lo;
     }
 
+    /**
+     * Adds to every meta row: nickname (original nick, also for deleted
+     * accounts), deleted (bool), was_banned (bool, deleted accounts only).
+     */
+    protected function markDeleted(array &$meta): void
+    {
+        $deleted = $this->deletedNicks(array_keys($meta), $meta);
+        $banned  = $this->bannedBeforeDeletion(array_keys($deleted));
+        foreach ($meta as $id => $m) {
+            $isDel = isset($deleted[$id]);
+            $m->deleted    = $isDel;
+            $m->nickname   = $isDel ? ($deleted[$id] !== '' ? $deleted[$id] : $m->username) : $m->username;
+            $m->was_banned = $isDel && ($banned[$id] ?? false);
+        }
+    }
+
     private function playerMeta(array $ids): array
     {
         $idPh = implode(',', array_fill(0, count($ids), '?'));
@@ -346,10 +482,15 @@ class CollusionDetector
         }
 
         $lastSeen = null; $pwMatch = false; $nameSim = false; $minAccts = null;
-        $ips = [];
+        $ips = []; $indirect = [];
         foreach ($edges as $e) {
             if (!isset($set[$e['a']], $set[$e['b']])) continue;
-            $lastSeen = $lastSeen === null ? $e['last_seen'] : max($lastSeen, $e['last_seen']);
+            if (!empty($e['indirect'])) {
+                $indirect[] = [($meta[$e['a']]->nickname ?? '?'), ($meta[$e['b']]->nickname ?? '?'), $e['tables']];
+            }
+            if ($e['last_seen'] !== null) {
+                $lastSeen = $lastSeen === null ? $e['last_seen'] : max($lastSeen, $e['last_seen']);
+            }
             $pwMatch  = $pwMatch || $e['pw_match'];
             $nameSim  = $nameSim || $e['name_similar'];
             if ($e['min_ip_accounts'] !== null) {
@@ -359,7 +500,8 @@ class CollusionDetector
         }
 
         // Number of ranked tables where >= 2 ring members sat together.
-        $tablesTotal = $this->ringSharedTables($memberIds, $days, $botIds);
+        $tablesTotal = $this->ringSharedTables($memberIds, $days, $botIds);   // inside the window
+        $tablesAll   = $days === null ? $tablesTotal : $this->ringSharedTables($memberIds, null, $botIds);
 
         // Score: tables dominate, linkage strength modulates.
         $score = $tablesTotal
@@ -373,14 +515,20 @@ class CollusionDetector
         foreach ($memberIds as $id) {
             $m = $meta[$id] ?? null;
             $r = $ranking[$id] ?? null;
+            $isDel = (bool) ($m->deleted ?? false);
+            // Deleted accounts keep the rank of their (still existing)
+            // player_ranking row: it is what made the ring matter, and a
+            // null rank would push the ring to the very end of the list.
             $rank = $r['rank'] ?? null;
             if ($rank !== null) $topRank = $topRank === null ? $rank : min($topRank, $rank);
             $h = $pwByPlayer[$id] ?? null;
             $members[] = [
                 'player_id'  => $id,
-                'username'   => $m->username ?? '?',
+                'username'   => $m->nickname ?? $m->username ?? '?',
+                'account'    => $m->username ?? null,
+                'deleted'    => $isDel,
                 'last_login' => $m->last_login ?? null,
-                'banned'     => $m !== null && (int) $m->active === self::BANNED,
+                'banned'     => $m !== null && ($isDel ? (bool) $m->was_banned : (int) $m->active === self::BANNED),
                 'ips'        => count($ipByPlayer[$id] ?? []),
                 'rank'       => $rank,
                 'score'      => $r['score'] ?? null,
@@ -396,9 +544,11 @@ class CollusionDetector
             'members'       => $members,
             'size'          => count($memberIds),
             'shared_tables' => $tablesTotal,
+            'shared_tables_all' => $tablesAll,
             'last_seen'     => $lastSeen,
             'shared_ips'    => array_values(array_slice(array_keys($ips), 0, 20)),
             'min_ip_accounts' => $minAccts,
+            'indirect_pairs' => $indirect, // [nickA, nickB, tables]: same table, linked only via the ring
             'pw_match'      => $pwMatch,
             'name_similar'  => $nameSim,
             'confidence'    => $this->confidence($pwMatch, $nameSim, $minAccts),
@@ -431,6 +581,40 @@ class CollusionDetector
         if ($pwMatch || $nameSim || ($minAccts !== null && $minAccts <= 3)) return 'high';
         if ($minAccts !== null && $minAccts <= 6) return 'medium';
         return 'review';
+    }
+
+    /**
+     * player_id => identity root: union over rare shared IPs
+     * (<= IDENTITY_MAX_ACCOUNTS accounts) and identical passwords.
+     *
+     * @return array<int,int>
+     */
+    protected function identityRoots(array $ids, array $ipByPlayer, array $ipAccounts, array $pwByPlayer): array
+    {
+        $links = [];
+        $byIp = [];
+        foreach ($ids as $id) {
+            foreach ($ipByPlayer[$id] ?? [] as $ip => $_) {
+                if (($ipAccounts[$ip] ?? PHP_INT_MAX) <= self::IDENTITY_MAX_ACCOUNTS) $byIp[$ip][] = $id;
+            }
+        }
+        $byPw = [];
+        foreach ($ids as $id) {
+            if (($pwByPlayer[$id] ?? null) !== null) $byPw[$pwByPlayer[$id]][] = $id;
+        }
+        // A password used by many accounts is a trivial one, not one person.
+        $byPw = array_filter($byPw, fn ($g) => count($g) <= 6);
+        foreach ([$byIp, $byPw] as $groups) {
+            foreach ($groups as $g) {
+                for ($i = 1, $n = count($g); $i < $n; $i++) $links[] = ['a' => $g[0], 'b' => $g[$i]];
+            }
+        }
+        $roots = [];
+        foreach ($this->components($links) as $comp) {
+            $r = min($comp);
+            foreach ($comp as $id) $roots[(int) $id] = $r;
+        }
+        return $roots;
     }
 
     /** Union-find over the edges -> list of member id lists. */
@@ -479,6 +663,10 @@ class CollusionDetector
         if ($player === null || $player === '') return null;
         if (is_int($player) || ctype_digit((string) $player)) return (int) $player;
         $id = DB::table('player')->where('username', (string) $player)->value('player_id');
+        if ($id === null) {
+            // Self-deleted account: look it up by its original nick.
+            $id = $this->deletedIdsByNick([(string) $player])[mb_strtolower((string) $player)] ?? null;
+        }
         return $id !== null ? (int) $id : -1; // -1 = no match, yields an empty set
     }
 
@@ -491,6 +679,129 @@ class CollusionDetector
             $key[$i % 16] = chr(ord($key[$i % 16]) ^ ord($salt[$i]));
         }
         return $key;
+    }
+
+    /**
+     * Self-deleted accounts keep their player row (username becomes
+     * deleted_<id>, active = 0), so games, sessions, IPs and password stay.
+     * The original nick only survives in suspended_nicknames (live table +
+     * season snapshots in pokerth_seasons).
+     *
+     * @return array<int,string> player_id => original nickname, for every id in
+     *   $ids whose username in $meta is deleted_<id> (nick may be unknown: '')
+     */
+    protected function deletedNicks(array $ids, array $meta): array
+    {
+        $deleted = [];
+        foreach ($ids as $id) {
+            $u = $meta[$id]->username ?? null;
+            if ($u !== null && $u === 'deleted_' . $id) $deleted[(int) $id] = '';
+        }
+        if (!$deleted) return [];
+
+        foreach ($this->suspendedNicknameTables() as $tbl) {
+            try {
+                foreach (array_chunk(array_keys($deleted), 500) as $chunk) {
+                    foreach (DB::table($tbl)->whereIn('player_id', $chunk)->orderBy('id')
+                        ->get(['player_id', 'nickname']) as $r) {
+                        // Live table is read last, so its entry wins.
+                        if ((string) $r->nickname !== '') $deleted[(int) $r->player_id] = (string) $r->nickname;
+                    }
+                }
+            } catch (\Throwable $e) {
+                // Snapshot without player_id column / no grant: skip.
+            }
+        }
+        return $deleted;
+    }
+
+    /**
+     * Original nick => player_id of a self-deleted account (username
+     * deleted_<id>), case-insensitive keys. Used where accounts are linked by
+     * nickname (BBC), which breaks once the username was rewritten.
+     *
+     * @param string[] $nicks
+     * @return array<string,int>
+     */
+    protected function deletedIdsByNick(array $nicks): array
+    {
+        $nicks = array_values(array_unique(array_filter(array_map('strval', $nicks))));
+        if (!$nicks) return [];
+
+        $cand = []; // lower nick => [player_id => true]
+        foreach ($this->suspendedNicknameTables() as $tbl) {
+            try {
+                foreach (array_chunk($nicks, 500) as $chunk) {
+                    foreach (DB::table($tbl)->whereIn('nickname', $chunk)->whereNotNull('player_id')
+                        ->get(['player_id', 'nickname']) as $r) {
+                        $cand[mb_strtolower((string) $r->nickname)][(int) $r->player_id] = true;
+                    }
+                }
+            } catch (\Throwable $e) {
+                // see deletedNicks()
+            }
+        }
+        if (!$cand) return [];
+
+        $allIds = [];
+        foreach ($cand as $set) $allIds += $set;
+        $isDeleted = [];
+        foreach (array_chunk(array_keys($allIds), 500) as $chunk) {
+            foreach (DB::table('player')->whereIn('player_id', $chunk)->where('username', 'LIKE', 'deleted\_%')
+                ->get(['player_id', 'username']) as $r) {
+                if ($r->username === 'deleted_' . $r->player_id) $isDeleted[(int) $r->player_id] = true;
+            }
+        }
+
+        $out = [];
+        foreach ($cand as $nick => $set) {
+            $ids = array_keys(array_intersect_key($set, $isDeleted));
+            if ($ids) $out[$nick] = max($ids); // nick reused after deletion: newest account
+        }
+        return $out;
+    }
+
+    /**
+     * Was the account banned when it was deleted? Deletion overwrites active,
+     * so the last ban/unban in the admin audit log decides.
+     *
+     * @return array<int,bool> player_id => banned
+     */
+    protected function bannedBeforeDeletion(array $ids): array
+    {
+        if (!$ids) return [];
+        $out = [];
+        try {
+            foreach (DB::table('admin_action')->whereIn('target_player_id', $ids)
+                ->whereIn('action', ['ban', 'unban'])->where('success', 1)
+                ->orderBy('id')->get(['target_player_id', 'action']) as $r) {
+                $out[(int) $r->target_player_id] = $r->action === 'ban';
+            }
+        } catch (\Throwable $e) {
+            // audit table missing: unknown = not banned
+        }
+        return $out;
+    }
+
+    /** suspended_nicknames tables: season snapshots first, live table last. */
+    private function suspendedNicknameTables(): array
+    {
+        static $tables = null;
+        if ($tables !== null) return $tables;
+        $tables = [];
+        try {
+            foreach (DB::select(
+                "SELECT TABLE_NAME AS t FROM information_schema.TABLES
+                  WHERE TABLE_SCHEMA = 'pokerth_seasons' AND TABLE_NAME LIKE '%suspended_nicknames'
+                  ORDER BY TABLE_NAME"
+            ) as $r) {
+                $tables[] = 'pokerth_seasons.' . $r->t;
+            }
+        } catch (\Throwable $e) {
+            // no access to the seasons schema
+        }
+        $tables[] = 'suspended_nicknames';
+        return $tables;
     }
 
     /** @return int[] */

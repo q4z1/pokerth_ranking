@@ -1,11 +1,11 @@
 <template>
     <span v-if="!player" class="player-ref player-ref--empty">—</span>
     <span v-else class="player-ref">
-        <span class="player-ref__name" :title="'player_id ' + player.player_id">
+        <span class="player-ref__name" :title="'player_id ' + player.player_id + (player.deleted && player.account ? ' · ' + player.account : '')">
             {{ player.username || '#' + player.player_id }}
         </span>
-        <el-tag v-if="!player.exists" size="small" type="info" disable-transitions>deleted</el-tag>
-        <el-tag v-else-if="player.banned" size="small" type="danger" disable-transitions>banned</el-tag>
+        <el-tag v-if="!player.exists || player.deleted" size="small" type="info" disable-transitions>deleted</el-tag>
+        <el-tag v-if="player.exists !== false && player.banned" size="small" type="danger" disable-transitions>banned</el-tag>
         <el-tooltip v-if="offences && offences.total > 1" placement="top">
             <template #content>
                 {{ offences.gamename }} table name · {{ offences.avatar }} avatar report(s)

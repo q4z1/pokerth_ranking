@@ -169,6 +169,7 @@ class ReportsController extends AdminBaseController
       'limit'         => min(500, max(1, (int) $request->input('limit', 50))),
       'minConfidence' => $confidence,
       'player'        => $request->input('player'),
+      'fresh'         => $request->boolean('fresh'),
     ]);
 
     // PlayerRef expects an `exists` flag; every ring member is a real row.

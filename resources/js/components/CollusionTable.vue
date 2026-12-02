@@ -4,7 +4,7 @@
         :subtitle="subtitle"
         :count="rings.length"
         :loading="loading"
-        @refresh="load"
+        @refresh="refresh"
     >
         <template #toolbar>
             <el-tooltip content="Time window of the shared tables" placement="top">
@@ -57,12 +57,19 @@
                             {{ ring.confidence }}
                         </el-tag>
                         <span class="collusion-ring__meta">
-                            {{ ring.size }} accounts · {{ ring.shared_tables }} shared ranked tables
+                            {{ ring.size }} accounts · {{ ring.shared_tables }} shared ranked tables<template v-if="ring.shared_tables_all != null && ring.shared_tables_all !== ring.shared_tables"> ({{ ring.shared_tables_all }} all time)</template>
                         </span>
                         <span class="collusion-ring__signals">{{ signals(ring) }}</span>
                         <span class="collusion-ring__seen">last together: {{ formatDateTime(ring.last_seen) }}</span>
                     </div>
                 </template>
+
+                <p v-if="ring.indirect_pairs && ring.indirect_pairs.length" class="admin-muted collusion-indirect">
+                    Linked only through other ring members:
+                    <span v-for="(p, j) in ring.indirect_pairs" :key="j">
+                        {{ p[0] }} + {{ p[1] }} ({{ p[2] }} tables){{ j < ring.indirect_pairs.length - 1 ? ', ' : '' }}
+                    </span>
+                </p>
 
                 <el-table class="admin-table" :data="ring.members" row-key="player_id" stripe :row-class-name="rowClass">
                     <el-table-column label="Player" min-width="180">
@@ -97,7 +104,8 @@
                     <el-table-column label="IPs" width="70" align="right" prop="ips" />
                     <el-table-column label="Action" width="130" align="right">
                         <template #default="{ row }">
-                            <el-button v-if="!row.banned" size="small" type="danger" @click="ban(row)">Ban</el-button>
+                            <span v-if="row.deleted" class="admin-muted">account deleted</span>
+                            <el-button v-else-if="!row.banned" size="small" type="danger" @click="ban(row)">Ban</el-button>
                             <el-button v-else size="small" type="success" plain @click="unban(row)">Unban</el-button>
                         </template>
                     </el-table-column>
@@ -136,7 +144,7 @@ export default {
     computed: {
         subtitle() {
             const banned = this.rings.reduce(
-                (n, r) => n + r.members.filter((m) => !m.banned).length,
+                (n, r) => n + r.members.filter((m) => !m.banned && !m.deleted).length,
                 0
             )
             return this.rings.length ? `${banned} member(s) not banned yet` : ''
@@ -156,18 +164,24 @@ export default {
             if (ring.pw_match) s.push('same password')
             if (ring.name_similar) s.push('similar nicks')
             if (ring.min_ip_accounts != null) s.push(`private IP (min ${ring.min_ip_accounts}/IP)`)
+            if (ring.indirect_pairs && ring.indirect_pairs.length) s.push('indirect seats')
             return s.join(', ')
         },
         rowClass({ row }) {
-            return row.banned ? 'is-banned' : ''
+            return row.banned || row.deleted ? 'is-banned' : ''
         },
-        async load() {
+        refresh() {
+            // Refresh button: rebuild the cached full-history data too.
+            this.load(true)
+        },
+        async load(fresh = false) {
             this.loading = true
             try {
                 const params = {
                     min_tables: this.minTables,
                     limit: this.limit,
                 }
+                if (fresh === true) params.fresh = 1
                 if (this.since !== 'all') params.days = SINCE_DAYS[this.since]
                 if (this.confidence) params.confidence = this.confidence
                 const data = await apiGet('/reports/collusion', params)
@@ -241,6 +255,10 @@ export default {
 }
 .collusion-filter {
     width: 150px;
+}
+.collusion-indirect {
+    margin: 0 0 8px;
+    font-size: 0.85em;
 }
 .collusion-pw {
     margin-left: 6px;

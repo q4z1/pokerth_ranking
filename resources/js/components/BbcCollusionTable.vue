@@ -111,7 +111,8 @@
                     <el-table-column label="Action" width="110" align="right">
                         <template #default="{ row }">
                             <template v-if="row.player_id">
-                                <el-button v-if="!row.banned" size="small" type="danger" @click="ban(row)">Ban</el-button>
+                                <span v-if="row.deleted" class="admin-muted">account deleted</span>
+                                <el-button v-else-if="!row.banned" size="small" type="danger" @click="ban(row)">Ban</el-button>
                                 <el-button v-else size="small" type="success" plain @click="unban(row)">Unban</el-button>
                             </template>
                         </template>
@@ -175,7 +176,7 @@ export default {
     computed: {
         subtitle() {
             const open = this.rings.reduce(
-                (n, r) => n + r.members.filter((m) => m.player_id && !m.banned).length,
+                (n, r) => n + r.members.filter((m) => m.player_id && !m.banned && !m.deleted).length,
                 0
             )
             return this.rings.length ? `${open} member(s) not banned yet` : ''
@@ -191,7 +192,7 @@ export default {
             return { high: 'danger', medium: 'warning', review: 'info' }[c] || 'info'
         },
         rowClass({ row }) {
-            return row.banned ? 'is-banned' : ''
+            return row.banned || row.deleted ? 'is-banned' : ''
         },
         async load() {
             this.loading = true
