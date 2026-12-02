@@ -70,7 +70,7 @@
                             {{ ring.size }} accounts · {{ ring.shared_tables }} shared ranked tables<template v-if="ring.shared_tables_all != null && ring.shared_tables_all !== ring.shared_tables"> ({{ ring.shared_tables_all }} all time)</template>
                         </span>
                         <span class="collusion-ring__signals">{{ signals(ring) }}</span>
-                        <span class="collusion-ring__seen">last together: {{ formatDateTime(ring.last_seen) }}</span>
+                        <span class="collusion-ring__seen">last together: {{ formatDateTime(ring.last_seen) }}<template v-if="ring.recent_games && ring.recent_games.length"> ({{ recentGames(ring) }})</template></span>
                     </div>
                 </template>
 
@@ -169,6 +169,15 @@ export default {
         onlyAnonymousIps,
         confidenceType(c) {
             return { high: 'danger', medium: 'warning', review: 'info' }[c] || 'info'
+        },
+        recentGames(ring) {
+            // "Table name DD.MM. HH:MM" for the shared tables of the last 72 h
+            return ring.recent_games
+                .map((g) => {
+                    const m = String(g.start_time).match(/^\d{4}-(\d{2})-(\d{2})[T ](\d{2}:\d{2})/)
+                    return m ? `${g.name} ${m[2]}.${m[1]}. ${m[3]}` : g.name
+                })
+                .join(', ')
         },
         signals(ring) {
             const s = []

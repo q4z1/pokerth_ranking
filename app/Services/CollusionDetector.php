@@ -737,6 +737,12 @@ class CollusionDetector
         $tablesTotal = $this->ringSharedTables($memberIds, $days, $botIds);   // inside the window
         $tablesAll   = $days === null ? $tablesTotal : $this->ringSharedTables($memberIds, null, $botIds);
 
+        // Shared tables of the last 72 h (live, not from the pair cache).
+        $recent = $this->recentSharedGames($memberIds, 72);
+        if ($recent && ($lastSeen === null || $recent[0]['start_time'] > $lastSeen)) {
+            $lastSeen = $recent[0]['start_time'];
+        }
+
         // Score: tables dominate, linkage strength modulates.
         $score = $tablesTotal
             + ($pwMatch ? 5 : 0)
@@ -780,6 +786,7 @@ class CollusionDetector
             'shared_tables' => $tablesTotal,
             'shared_tables_all' => $tablesAll,
             'last_seen'     => $lastSeen,
+            'recent_games'  => $recent, // [{name, start_time}], newest first, last 72 h
             'shared_ips'    => array_values(array_slice(array_keys($ips), 0, 20)),
             'min_ip_accounts' => $minAccts,
             'indirect_pairs' => $indirect, // [nickA, nickB, tables]: same table, linked only via the ring
@@ -789,6 +796,37 @@ class CollusionDetector
             'top_rank'      => $topRank,
             'score'         => $score,
         ];
+    }
+
+    /**
+     * Ranked tables of the last $hours hours where >= 2 ring members sat,
+     * with the table name, newest first (max 10).
+     *
+     * @return array<int,array{name:string,start_time:string}>
+     */
+    private function recentSharedGames(array $memberIds, int $hours): array
+    {
+        $in = implode(',', array_fill(0, count($memberIds), '?'));
+        $parts = []; $bind = [];
+        foreach ($this->ghpTables as $tbl) {
+            $gameTbl = str_replace('_game_has_player`', '_game`', $tbl);
+            if ($gameTbl === 'game_has_player') $gameTbl = 'game';
+            $parts[] = "SELECT h.game_idgame, h.player_idplayer, h.start_time, g.name
+                          FROM $tbl h LEFT JOIN $gameTbl g ON g.idgame = h.game_idgame
+                         WHERE h.player_idplayer IN ($in) AND h.start_time >= (NOW() - INTERVAL ? HOUR)";
+            $bind = array_merge($bind, $memberIds, [$hours]);
+        }
+        $out = [];
+        foreach (DB::select(
+            "SELECT game_idgame, MAX(name) AS name, MIN(start_time) AS start_time
+               FROM (" . implode(' UNION ALL ', $parts) . ") u
+              GROUP BY game_idgame HAVING COUNT(DISTINCT player_idplayer) >= 2
+              ORDER BY start_time DESC LIMIT 10",
+            $bind
+        ) as $r) {
+            $out[] = ['name' => (string) ($r->name ?? ('#' . $r->game_idgame)), 'start_time' => (string) $r->start_time];
+        }
+        return $out;
     }
 
     /** Number of ranked tables where >= 2 of the ring's members sat. */
