@@ -52,8 +52,20 @@ class CollusionDetector
      */
     protected const IDENTITY_MAX_ACCOUNTS = 3;
 
-    /** Password shared by more accounts than this (globally) = trivial, ignored. */
+    /**
+     * A SIMPLE password (see simplePassword) shared by more accounts than
+     * this (globally) is ignored as a coincidence. Complex passwords always
+     * count - many accounts on one complex password is one operator (Kai).
+     */
     protected const MAX_PW_GROUP = 6;
+
+    /** Base words that make a password trivial (also with digits appended). */
+    private const COMMON_PW = [
+        'password', 'passwort', 'pass', 'qwerty', 'qwertz', 'azerty', 'abc', 'abcd', 'abcdef',
+        'poker', 'pokerth', 'test', 'hallo', 'hello', 'admin', 'welcome', 'letmein', 'iloveyou',
+        'love', 'secret', 'geheim', 'asdf', 'asdfgh', 'yxcvbnm', 'zxcvbnm', 'master', 'dragon',
+        'monkey', 'football', 'fussball', 'start', 'user', 'guest', 'default', 'changeme', 'root', 'login',
+    ];
 
     /**
      * The two expensive queries (co-table pairs over live + LIST_SEASONS
@@ -526,8 +538,15 @@ class CollusionDetector
                 $members = DB::table('player')->whereIn('password', $pws)->get(['player_id', 'password']);
                 $size = [];
                 foreach ($members as $r) $size[$r->password] = ($size[$r->password] ?? 0) + 1;
+                $key = $this->aesKey();
+                $usable = [];
+                foreach ($size as $blob => $n) {
+                    if ($n <= self::MAX_PW_GROUP) { $usable[$blob] = true; continue; }
+                    $pt = $key !== null ? openssl_decrypt($blob, 'aes-128-ecb', $key, OPENSSL_RAW_DATA) : false;
+                    if ($pt !== false && $pt !== '' && !$this->simplePassword($pt)) $usable[$blob] = true;
+                }
                 foreach ($members as $r) {
-                    if ($size[$r->password] <= self::MAX_PW_GROUP) $next[(int) $r->player_id] = true;
+                    if (isset($usable[$r->password])) $next[(int) $r->player_id] = true;
                 }
             }
             foreach ($botIds as $b) unset($next[$b]);
@@ -626,11 +645,33 @@ class CollusionDetector
 
         $out = [];
         foreach ($rows as $r) {
-            if (($size[$r->password] ?? 0) > self::MAX_PW_GROUP) { $out[(int) $r->player_id] = null; continue; }
             $pt = openssl_decrypt($r->password, 'aes-128-ecb', $key, OPENSSL_RAW_DATA);
-            $out[(int) $r->player_id] = $pt === false ? null : hash('sha256', $pt);
+            if ($pt === false || $pt === '') { $out[(int) $r->player_id] = null; continue; }
+            $trivial = ($size[$r->password] ?? 0) > self::MAX_PW_GROUP && $this->simplePassword($pt);
+            $out[(int) $r->player_id] = $trivial ? null : hash('sha256', $pt);
         }
         return $out;
+    }
+
+    /**
+     * Syntactically simple password: short, one character class, a common
+     * word with digits/punctuation appended, or a keyboard/number sequence.
+     * Evaluated in memory only; the plaintext is never stored or returned.
+     */
+    protected function simplePassword(string $pw): bool
+    {
+        $len = mb_strlen($pw);
+        if ($len < 6) return true;
+        if (preg_match('/^(.)\1*$/u', $pw)) return true;
+        $classes = (int) preg_match('/[a-z]/', $pw) + (int) preg_match('/[A-Z]/', $pw)
+                 + (int) preg_match('/\d/', $pw) + (int) preg_match('/[^a-zA-Z\d]/', $pw);
+        if ($classes <= 1 && $len < 10) return true;
+        $base = strtolower((string) preg_replace('/[\d!.?_-]+$/', '', $pw));
+        if ($base === '' || in_array($base, self::COMMON_PW, true)) return true;
+        foreach (['0123456789', 'abcdefghijklmnopqrstuvwxyz', 'qwertzuiop', 'qwertyuiop', 'asdfghjkl', 'yxcvbnm', 'zxcvbnm'] as $seq) {
+            if (mb_strlen($base) >= 4 && str_contains($seq, $base)) return true;
+        }
+        return false;
     }
 
     /**
