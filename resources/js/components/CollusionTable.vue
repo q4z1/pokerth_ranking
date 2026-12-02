@@ -138,7 +138,7 @@ export default {
             since: '48h',
             confidence: '',
             minTables: 2,
-            limit: 100,
+            limit: 50,
         }
     },
     computed: {
