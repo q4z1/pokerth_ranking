@@ -7,9 +7,19 @@
         @refresh="refresh"
     >
         <template #toolbar>
-            <el-tooltip content="Time window of the shared tables" placement="top">
-                <el-select v-model="since" class="collusion-filter" @change="load">
-                    <el-option label="All time" value="all" />
+            <el-tooltip content="Player (also deleted, by original nick): searches all seasons since 2021, ignores the time window" placement="top">
+                <el-input
+                    v-model="player"
+                    class="collusion-search"
+                    placeholder="Search player…"
+                    clearable
+                    @keyup.enter="load"
+                    @clear="load"
+                />
+            </el-tooltip>
+            <el-tooltip content="Ring must have shared a ranked table in this window; members come from the current + last 4 seasons" placement="top">
+                <el-select v-model="since" class="collusion-filter" :disabled="!!player.trim()" @change="load">
+                    <el-option label="Current + 4 seasons" value="all" />
                     <el-option label="Last day" value="day" />
                     <el-option label="Last 48 hours" value="48h" />
                     <el-option label="Last week" value="week" />
@@ -34,7 +44,7 @@
 
         <div v-loading="loading" class="collusion-list">
             <p v-if="!loading && !rings.length" class="admin-muted collusion-empty">
-                No suspicious rings for these filters.
+                {{ player.trim() ? 'No ring found for “' + player.trim() + '” (all seasons).' : 'No suspicious rings for these filters.' }}
             </p>
 
             <p v-else-if="rings.length < total" class="admin-muted collusion-note">
@@ -139,6 +149,7 @@ export default {
             confidence: '',
             minTables: 2,
             limit: 50,
+            player: '',
         }
     },
     computed: {
@@ -182,6 +193,7 @@ export default {
                     limit: this.limit,
                 }
                 if (fresh === true) params.fresh = 1
+                if (this.player.trim()) params.player = this.player.trim()
                 if (this.since !== 'all') params.days = SINCE_DAYS[this.since]
                 if (this.confidence) params.confidence = this.confidence
                 const data = await apiGet('/reports/collusion', params)
@@ -252,6 +264,9 @@ export default {
 .collusion-ring__seen {
     color: var(--el-text-color-secondary);
     font-size: 0.85em;
+}
+.collusion-search {
+    width: 180px;
 }
 .collusion-filter {
     width: 150px;

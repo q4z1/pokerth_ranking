@@ -53,12 +53,28 @@ class CollusionDetector
     protected const IDENTITY_MAX_ACCOUNTS = 3;
 
     /**
-     * The two full-history queries (co-table pairs, global IP account counts)
-     * take ~1.7 s of ~2 s and do not depend on the time window, so they are
-     * cached. Ban state, ranks, passwords and the per-window table counts stay
-     * live. 'fresh' => true (refresh button) rebuilds them.
+     * The two expensive queries (co-table pairs over live + LIST_SEASONS
+     * archived seasons ~7 s, global IP account counts) do not depend on the
+     * time window, so they are cached for an hour. Ban state, ranks,
+     * passwords and the per-window table counts stay live. 'fresh' => true
+     * (refresh button) rebuilds them.
      */
-    protected const CACHE_TTL = 900;
+    protected const CACHE_TTL = 3600;
+
+    /**
+     * The season switch copies game_has_player to pokerth_seasons.<season>_…
+     * and empties the live table. The ring list reads the live table plus
+     * this many archived seasons (all of them ~50 s, 3 seasons ~3 s); a
+     * player search reads ALL seasons, restricted to the accounts linked to
+     * that player.
+     */
+    protected const LIST_SEASONS = 4;
+
+    /** Max accounts pulled in when expanding a searched player's links. */
+    private const FOCUS_MAX_ACCOUNTS = 300;
+
+    /** game_has_player tables the current run reads (live first). */
+    private array $ghpTables = ['game_has_player'];
 
     /** Confidence ordering for the --confidence filter (higher = stronger). */
     protected const CONFIDENCE_ORDER = ['review' => 1, 'medium' => 2, 'high' => 3];
@@ -79,6 +95,12 @@ class CollusionDetector
 
         $botIds = $this->botIds();
 
+        // Focus (player search): every season since 2021, but only among the
+        // accounts linked to that player. The time window does not apply.
+        $focusMode = $focusId !== null && $focusId > 0;
+        $this->ghpTables = $this->gamePlayerTables($focusMode ? null : self::LIST_SEASONS);
+        if ($focusMode) $days = null;
+
         // 1) Pairs that sat at the same ranked table >= minTables times.
         //    The focus does NOT filter here - otherwise members that only link
         //    to the focus account through a third party (e.g. the central nick)
@@ -86,14 +108,21 @@ class CollusionDetector
         //    Always over the FULL history: the time window only decides which
         //    rings were active recently (see below), never who belongs to them -
         //    otherwise a recent ring loses the older nicks of the same person.
-        $pairs = $this->cachedPairs($minTables, $botIds, $fresh);
+        $pairs = $focusMode
+            ? $this->coTablePairs($minTables, $botIds, $this->linkedAccounts($focusId, $ipMaxAccounts, $botIds))
+            : $this->cachedPairs($minTables, $botIds, $fresh);
         if (!$pairs) {
             return ['rings' => [], 'total' => 0, 'params' => $this->params($days, $minTables, $ipMaxAccounts, $focusId)];
         }
 
         // Collect the candidate player set.
         $ids = [];
-        foreach ($pairs as $p) { $ids[$p->p1] = true; $ids[$p->p2] = true; }
+        // Pairs are packed strings "p1|p2|tables|last_seen" (memory: 3 seasons
+        // are ~150k pairs; as objects they hit the 128 MB PHP limit).
+        foreach ($pairs as $row) {
+            [$a, $b] = explode('|', $row, 3);
+            $ids[(int) $a] = true; $ids[(int) $b] = true;
+        }
         $ids = array_map('intval', array_keys($ids));
 
         $ipByPlayer = $this->ipSets($ids, $botIds);          // player_id => [ip => true]
@@ -111,8 +140,9 @@ class CollusionDetector
         //    or indirectly through the same identity cluster.
         $edges = [];
         $edgeKey = [];
-        foreach ($pairs as $p) {
-            $a = (int) $p->p1; $b = (int) $p->p2;
+        foreach ($pairs as $row) {
+            [$a, $b, $pTables, $pLast] = explode('|', $row);
+            $a = (int) $a; $b = (int) $b;
             $sharedIps = array_keys(array_intersect_key($ipByPlayer[$a] ?? [], $ipByPlayer[$b] ?? []));
 
             $minAccts = null;
@@ -136,8 +166,8 @@ class CollusionDetector
 
             $edges[] = [
                 'a' => $a, 'b' => $b,
-                'tables' => (int) $p->tables,
-                'last_seen' => $p->last_seen,
+                'tables' => (int) $pTables,
+                'last_seen' => $pLast !== '' ? $pLast : null,
                 'shared_ips' => $ipLinked ? $sharedIps : [],
                 'min_ip_accounts' => $ipLinked ? $minAccts : null,
                 'ip_linked' => $ipLinked,
@@ -242,19 +272,13 @@ class CollusionDetector
         ];
     }
 
-    /** Full-history co-table pairs, cached compactly as [p1, p2, tables, last_seen]. */
+    /** Co-table pairs over $this->ghpTables, cached (packed strings, see coTablePairs). */
     private function cachedPairs(int $minTables, array $botIds, bool $fresh): array
     {
-        $key = 'collusion:pairs:' . $minTables . ':' . implode(',', $botIds);
+        // Table set in the key: a season switch yields a new key by itself.
+        $key = 'collusion:pairs:' . $minTables . ':' . implode(',', $botIds) . ':' . md5(implode(',', $this->ghpTables));
         if ($fresh) Cache::forget($key);
-        $rows = Cache::remember($key, self::CACHE_TTL, fn () => array_map(
-            fn ($p) => [(int) $p->p1, (int) $p->p2, (int) $p->tables, $p->last_seen],
-            $this->coTablePairs(null, $minTables, $botIds)
-        ));
-        return array_map(
-            fn ($r) => (object) ['p1' => $r[0], 'p2' => $r[1], 'tables' => $r[2], 'last_seen' => $r[3]],
-            $rows
-        );
+        return Cache::remember($key, self::CACHE_TTL, fn () => $this->coTablePairs($minTables, $botIds));
     }
 
     /**
@@ -284,31 +308,136 @@ class CollusionDetector
         return $out;
     }
 
-    /** Pairs at the same ranked table (self-join over game_has_player). */
-    private function coTablePairs(?int $days, int $minTables, array $botIds): array
+    /**
+     * game_has_player tables to read: the live table plus the newest
+     * $seasons archived seasons (null = all).
+     *
+     * @return string[]
+     */
+    protected function gamePlayerTables(?int $seasons): array
+    {
+        $archived = [];
+        try {
+            $archived = array_map(fn ($r) => 'pokerth_seasons.`' . $r->t . '`', DB::select(
+                "SELECT TABLE_NAME AS t FROM information_schema.TABLES
+                  WHERE TABLE_SCHEMA = 'pokerth_seasons'
+                    AND TABLE_NAME REGEXP '^[0-9]{4}_[0-9]+_game_has_player$'
+                  ORDER BY TABLE_NAME DESC"
+            ));
+        } catch (\Throwable $e) {
+            // no access to the seasons schema: live table only
+        }
+        if ($seasons !== null) $archived = array_slice($archived, 0, $seasons);
+        return array_merge(['game_has_player'], $archived);
+    }
+
+    /**
+     * Pairs at the same ranked table (self-join) over $this->ghpTables.
+     * Several tables are merged into an indexed temporary table first; with
+     * $onlyIds only those accounts' rows are loaded.
+     *
+     * @return string[] packed "p1|p2|tables|last_seen"
+     */
+    private function coTablePairs(int $minTables, array $botIds, ?array $onlyIds = null): array
     {
         $botPh = implode(',', array_fill(0, count($botIds), '?'));
-        $where = ["a.player_idplayer NOT IN ($botPh)", "b.player_idplayer NOT IN ($botPh)"];
-        $bind  = array_merge($botIds, $botIds);
+        $pairSql = function (string $tbl) use ($botPh) {
+            return "SELECT a.player_idplayer AS p1, b.player_idplayer AS p2,
+                           COUNT(DISTINCT a.game_idgame) AS tables, MAX(a.start_time) AS last_seen
+                      FROM $tbl a
+                      JOIN $tbl b
+                        ON b.game_idgame = a.game_idgame
+                       AND b.player_idplayer > a.player_idplayer
+                     WHERE a.player_idplayer NOT IN ($botPh) AND b.player_idplayer NOT IN ($botPh)
+                     GROUP BY a.player_idplayer, b.player_idplayer
+                    HAVING tables >= ?";
+        };
+        $bind = array_merge($botIds, $botIds, [$minTables]);
 
-        if ($days !== null) {
-            $where[] = 'a.start_time >= (NOW() - INTERVAL ? DAY)';
-            $bind[]  = $days;
+        $pack = function (string $sql) use ($bind): array {
+            $out = [];
+            foreach (DB::cursor($sql, $bind) as $p) {
+                $out[] = $p->p1 . '|' . $p->p2 . '|' . $p->tables . '|' . ($p->last_seen ?? '');
+            }
+            return $out;
+        };
+
+        if ($onlyIds === null && count($this->ghpTables) === 1) {
+            return $pack($pairSql('game_has_player'));
         }
-        $bind[] = $minTables;
+        if ($onlyIds !== null && count($onlyIds) < 2) return [];
 
-        return DB::select(
-            'SELECT a.player_idplayer AS p1, b.player_idplayer AS p2,
-                    COUNT(DISTINCT a.game_idgame) AS tables, MAX(a.start_time) AS last_seen
-               FROM game_has_player a
-               JOIN game_has_player b
-                 ON b.game_idgame = a.game_idgame
-                AND b.player_idplayer > a.player_idplayer
-              WHERE ' . implode(' AND ', $where) . '
-              GROUP BY a.player_idplayer, b.player_idplayer
-             HAVING tables >= ?',
-            $bind
-        );
+        $tmp = 'tmp_collusion_ghp';
+        DB::statement("DROP TEMPORARY TABLE IF EXISTS $tmp");
+        DB::statement("CREATE TEMPORARY TABLE $tmp (
+            game_idgame INT NOT NULL, player_idplayer INT NOT NULL, start_time DATETIME NULL,
+            KEY g (game_idgame, player_idplayer)) ENGINE=InnoDB");
+        try {
+            foreach ($this->ghpTables as $tbl) {
+                if ($onlyIds === null) {
+                    DB::statement("INSERT INTO $tmp SELECT game_idgame, player_idplayer, start_time FROM $tbl");
+                } else {
+                    foreach (array_chunk($onlyIds, 500) as $chunk) {
+                        $ph = implode(',', array_fill(0, count($chunk), '?'));
+                        DB::statement(
+                            "INSERT INTO $tmp SELECT game_idgame, player_idplayer, start_time FROM $tbl WHERE player_idplayer IN ($ph)",
+                            $chunk
+                        );
+                    }
+                }
+            }
+            // A game running during the season switch sits in both the
+            // archive and the live table: COUNT(DISTINCT game) absorbs it.
+            return $pack($pairSql($tmp));
+        } finally {
+            DB::statement("DROP TEMPORARY TABLE IF EXISTS $tmp");
+        }
+    }
+
+    /**
+     * Accounts linked to $focusId (incl. itself): two hops over private IPs
+     * (<= $ipMax accounts) and identical passwords (groups <= 6).
+     *
+     * @return int[]
+     */
+    private function linkedAccounts(int $focusId, int $ipMax, array $botIds): array
+    {
+        $found = [$focusId => true];
+        $frontier = [$focusId];
+        for ($hop = 0; $hop < 2 && $frontier && count($found) < self::FOCUS_MAX_ACCOUNTS; $hop++) {
+            $next = [];
+            $ipSets = $this->ipSets($frontier, $botIds);
+            $counts = $this->ipAccountCounts($ipSets, $botIds);
+            $ips = array_keys(array_filter($counts, fn ($c) => $c >= 2 && $c <= $ipMax));
+            foreach (array_chunk($ips, 500) as $chunk) {
+                $in = implode(',', array_fill(0, count($chunk), 'INET6_ATON(?)'));
+                foreach (DB::select("SELECT DISTINCT player_id FROM server_session WHERE ip IN ($in) AND player_id IS NOT NULL", $chunk) as $r) {
+                    $next[(int) $r->player_id] = true;
+                }
+                $ph = implode(',', array_fill(0, count($chunk), '?'));
+                foreach (DB::select("SELECT player_id FROM player WHERE last_ip IN ($ph)", $chunk) as $r) {
+                    $next[(int) $r->player_id] = true;
+                }
+            }
+            // Same password blob, only for small groups (big ones = trivial pw).
+            $pws = DB::table('player')->whereIn('player_id', $frontier)->whereNotNull('password')
+                ->distinct()->pluck('password')->all();
+            if ($pws) {
+                $members = DB::table('player')->whereIn('password', $pws)->get(['player_id', 'password']);
+                $size = [];
+                foreach ($members as $r) $size[$r->password] = ($size[$r->password] ?? 0) + 1;
+                foreach ($members as $r) {
+                    if ($size[$r->password] <= 6) $next[(int) $r->player_id] = true;
+                }
+            }
+            foreach ($botIds as $b) unset($next[$b]);
+            $frontier = array_keys(array_diff_key($next, $found));
+            foreach ($frontier as $id) {
+                if (count($found) >= self::FOCUS_MAX_ACCOUNTS) break;
+                $found[$id] = true;
+            }
+        }
+        return array_keys($found);
     }
 
     /** player_id => set of its IPs (last_ip + all session IPs), proxy/loopback removed. */
@@ -568,15 +697,18 @@ class CollusionDetector
     /** Number of ranked tables where >= 2 of the ring's members sat. */
     private function ringSharedTables(array $memberIds, ?int $days, array $botIds): int
     {
-        $in   = implode(',', array_fill(0, count($memberIds), '?'));
-        $bind = $memberIds;
-        $extra = '';
-        if ($days !== null) { $extra = ' AND start_time >= (NOW() - INTERVAL ? DAY)'; $bind[] = $days; }
+        $in = implode(',', array_fill(0, count($memberIds), '?'));
+        $parts = []; $bind = [];
+        foreach ($this->ghpTables as $tbl) {
+            $sql = "SELECT game_idgame, player_idplayer FROM $tbl WHERE player_idplayer IN ($in)";
+            $bind = array_merge($bind, $memberIds);
+            if ($days !== null) { $sql .= ' AND start_time >= (NOW() - INTERVAL ? DAY)'; $bind[] = $days; }
+            $parts[] = $sql;
+        }
 
         $row = DB::selectOne(
             "SELECT COUNT(*) AS c FROM (
-                SELECT game_idgame FROM game_has_player
-                 WHERE player_idplayer IN ($in){$extra}
+                SELECT game_idgame FROM (" . implode(' UNION ALL ', $parts) . ") u
                  GROUP BY game_idgame HAVING COUNT(DISTINCT player_idplayer) >= 2
              ) t",
             $bind
@@ -674,6 +806,11 @@ class CollusionDetector
         if ($id === null) {
             // Self-deleted account: look it up by its original nick.
             $id = $this->deletedIdsByNick([(string) $player])[mb_strtolower((string) $player)] ?? null;
+        }
+        if ($id === null) {
+            // Hard-deleted row: the nick still lives in the session log.
+            $id = DB::table('server_session')->where('nick', (string) $player)
+                ->whereNotNull('player_id')->orderByDesc('session_id')->value('player_id');
         }
         return $id !== null ? (int) $id : -1; // -1 = no match, yields an empty set
     }
