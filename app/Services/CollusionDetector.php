@@ -457,6 +457,14 @@ class CollusionDetector
         ) as $r) {
             $out[(int) $r->player_id] = $r;
         }
+        // Hard-deleted accounts (player row gone, games still there): stub
+        // them as deleted so markDeleted() recovers the nick.
+        foreach ($ids as $id) {
+            $id = (int) $id;
+            if (!isset($out[$id])) {
+                $out[$id] = (object) ['player_id' => $id, 'username' => 'deleted_' . $id, 'last_login' => null, 'active' => 0];
+            }
+        }
         return $out;
     }
 
@@ -710,6 +718,21 @@ class CollusionDetector
                 }
             } catch (\Throwable $e) {
                 // Snapshot without player_id column / no grant: skip.
+            }
+        }
+
+        // Still unknown (e.g. hard-deleted row): last nick seen in a session.
+        $unknown = array_keys(array_filter($deleted, fn ($n) => $n === ''));
+        if ($unknown) {
+            $ph = implode(',', array_fill(0, count($unknown), '?'));
+            foreach (DB::select(
+                "SELECT s.player_id, s.nick FROM server_session s
+                   JOIN (SELECT player_id, MAX(session_id) AS sid FROM server_session
+                          WHERE player_id IN ($ph) AND nick IS NOT NULL AND nick <> ''
+                            AND nick NOT LIKE 'deleted\\_%' GROUP BY player_id) m ON m.sid = s.session_id",
+                $unknown
+            ) as $r) {
+                $deleted[(int) $r->player_id] = (string) $r->nick;
             }
         }
         return $deleted;
