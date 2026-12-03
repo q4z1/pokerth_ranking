@@ -86,6 +86,15 @@
                     </span>
                 </p>
 
+                <p v-if="ring.vpn_pairs && ring.vpn_pairs.length" class="admin-muted collusion-indirect">
+                    <el-tooltip content="A single VPN/proxy exit never links on its own – these accounts reach the ring only because they used at least 2 different exits of the same person, or one exit at the same time. Weaker than a home IP or password." placement="top">
+                        <span>Linked only through shared VPN exits:</span>
+                    </el-tooltip>
+                    <span v-for="(p, j) in ring.vpn_pairs" :key="j">
+                        {{ p[0] }} + {{ p[1] }} ({{ p[2] }} VPN {{ p[2] === 1 ? 'IP' : 'IPs' }}){{ j < ring.vpn_pairs.length - 1 ? ', ' : '' }}
+                    </span>
+                </p>
+
                 <el-table class="admin-table" :data="ring.members" row-key="player_id" stripe :row-class-name="rowClass">
                     <el-table-column label="Player" min-width="180">
                         <template #default="{ row }">
@@ -126,7 +135,7 @@
                     </el-table-column>
                 </el-table>
 
-                <shared-ips :ips="ring.shared_ips" :info="ipInfo" :enabled="ipInfoEnabled" :gaps="ring.ip_gaps || {}" />
+                <shared-ips :ips="ring.shared_ips" :info="ipInfo" :enabled="ipInfoEnabled" :gaps="ring.ip_gaps || {}" :gap-pairs="ring.ip_gap_pairs || {}" />
             </el-card>
         </div>
     </admin-panel>
@@ -191,6 +200,7 @@ export default {
             if (ring.name_similar) s.push('similar nicks')
             if (ring.min_ip_accounts != null) s.push(`private IP (min ${ring.min_ip_accounts}/IP)`)
             if (ring.indirect_pairs && ring.indirect_pairs.length) s.push('indirect seats')
+            if (ring.vpn_pairs && ring.vpn_pairs.length) s.push('VPN-linked seats')
             return s.join(', ')
         },
         rowClass({ row }) {

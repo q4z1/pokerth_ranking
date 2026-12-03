@@ -34,19 +34,35 @@ export default {
         enabled: { type: Boolean, default: false },
         /** ip => smallest gap in hours between two accounts' sessions (0 = same time), null = unknown */
         gaps: { type: Object, default: () => ({}) },
+        /** ip => [[nickA, nickB, hours], ...] per account pair (closest first), optional */
+        gapPairs: { type: Object, default: () => ({}) },
     },
     methods: {
         gapOf(ip) {
             const g = this.gaps ? this.gaps[ip] : null
             return g === undefined ? null : g
         },
-        gapLabel(ip) {
-            const g = this.gapOf(ip)
+        fmtGap(g) {
             if (g === 0) return 'same time'
             if (g <= 24) return `Δ ${g} h`
             return `Δ ${Math.round(g / 24)} d`
         },
+        pairsOf(ip) {
+            const p = this.gapPairs ? this.gapPairs[ip] : null
+            return Array.isArray(p) ? p : []
+        },
+        gapLabel(ip) {
+            const pairs = this.pairsOf(ip)
+            const label = this.fmtGap(this.gapOf(ip))
+            if (pairs.length < 2) return label
+            const max = Math.max(...pairs.map((p) => p[2]))
+            return max === this.gapOf(ip) ? label : `${label} … ${this.fmtGap(max).replace('Δ ', '')}`
+        },
         gapTooltip(ip) {
+            const pairs = this.pairsOf(ip)
+            if (pairs.length >= 2) {
+                return 'Per account pair: ' + pairs.map((p) => `${p[0]} + ${p[1]}: ${this.fmtGap(p[2])}`).join(' · ')
+            }
             const g = this.gapOf(ip)
             if (g <= 24) {
                 return g === 0

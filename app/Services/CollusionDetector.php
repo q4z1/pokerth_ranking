@@ -59,6 +59,42 @@ class CollusionDetector
      */
     protected const MAX_PW_GROUP = 6;
 
+    /**
+     * Anonymous IPs (ipapi.is kind): VPN exits are shared by thousands of
+     * customers, but few PokerTH players use any given provider, so they
+     * look "rare" to the account count. Fall patcher/crusader/Sleepy Wonder
+     * (2026-12-03): one Mullvad exit each, 17 h / 41 days apart, chained
+     * three people into one ring.
+     * NOT 'hosting': a datacenter IP used by 2-3 accounts is usually one
+     * person's own VPS/WireGuard (Rogue -> PokerHT), commercial VPN exits
+     * come back as 'vpn'.
+     */
+    protected const WEAK_IP_KINDS = ['vpn', 'proxy', 'tor', 'relay'];
+
+    /**
+     * Weak IPs only link two identities when they share at least this many
+     * DIFFERENT ones (one exit = coincidence; Adis_Abeba hit the Bauer Otte /
+     * Dee Jay person on two different NordVPN exits). A single weak IP never
+     * forms a ring edge on its own.
+     */
+    protected const MIN_WEAK_IPS = 2;
+
+    /**
+     * ...or when two accounts were on ONE such exit within this many hours
+     * (online at the same time - King Kicker ring: Miss Deal / Pair Of Nuts
+     * on the same NordVPN exit as King Kicker at 0 h).
+     */
+    protected const WEAK_IP_CONCURRENT_HOURS = 1;
+
+    /** ip => true for shared IPs classified as anonymous in this run. */
+    protected array $weakIps = [];
+
+    /** Weak IPs link identities up to this many accounts per IP (= ipMaxAccounts). */
+    protected int $weakIpMax = 12;
+
+    /** "ip|a|b" (a < b) => true: both accounts used the weak IP concurrently. */
+    protected array $weakConcurrent = [];
+
     /** Base words that make a password trivial (also with digits appended). */
     private const COMMON_PW = [
         'password', 'passwort', 'pass', 'qwerty', 'qwertz', 'azerty', 'abc', 'abcd', 'abcdef',
@@ -156,6 +192,9 @@ class CollusionDetector
         $pwByPlayer = $this->passwordHashes($ids);           // player_id => sha256(plaintext) | null
         $meta       = $this->playerMeta($ids);               // player_id => {username,last_login,active}
         $this->markDeleted($meta);                           // + deleted / nickname / was_banned
+        $this->weakIps = $this->classifyWeakIps($ipByPlayer, $ipAccounts, $ipMaxAccounts);
+        $this->weakIpMax = $ipMaxAccounts;
+        $this->weakConcurrent = $this->weakConcurrentPairs($ipByPlayer);
 
         // Identity clusters: accounts chained by rare IPs / same password,
         // regardless of tables. Two seats of one person often share no IP with
@@ -171,8 +210,11 @@ class CollusionDetector
             $a = (int) $a; $b = (int) $b;
             $sharedIps = array_keys(array_intersect_key($ipByPlayer[$a] ?? [], $ipByPlayer[$b] ?? []));
 
+            // Only non-anonymous IPs count as direct IP linkage.
             $minAccts = null;
+            $weakShared = [];
             foreach ($sharedIps as $ip) {
+                if (isset($this->weakIps[$ip])) { $weakShared[] = $ip; continue; }
                 $n = $ipAccounts[$ip] ?? PHP_INT_MAX;
                 $minAccts = $minAccts === null ? $n : min($minAccts, $n);
             }
@@ -182,9 +224,12 @@ class CollusionDetector
             $pwMatch = isset($pwByPlayer[$a], $pwByPlayer[$b])
                 && $pwByPlayer[$a] !== null && $pwByPlayer[$a] === $pwByPlayer[$b];
 
-            $indirect = !$ipLinked && !$pwMatch
-                && isset($identity[$a], $identity[$b]) && $identity[$a] === $identity[$b];
-            if (!$ipLinked && !$pwMatch && !$indirect) {
+            $sameIdentity = isset($identity[$a], $identity[$b]) && $identity[$a] === $identity[$b];
+            // Shared VPN exits only count once the identities are joined
+            // (>= MIN_WEAK_IPS different exits, see identityRoots).
+            $vpnLinked = !$ipLinked && !$pwMatch && $sameIdentity && $weakShared;
+            $indirect = !$ipLinked && !$pwMatch && !$vpnLinked && $sameIdentity;
+            if (!$ipLinked && !$pwMatch && !$vpnLinked && !$indirect) {
                 continue; // table overlap without linkage -> not a candidate
             }
 
@@ -194,9 +239,10 @@ class CollusionDetector
                 'a' => $a, 'b' => $b,
                 'tables' => (int) $pTables,
                 'last_seen' => $pLast !== '' ? $pLast : null,
-                'shared_ips' => $ipLinked ? $sharedIps : [],
+                'shared_ips' => $ipLinked ? $sharedIps : ($vpnLinked ? $weakShared : []),
                 'min_ip_accounts' => $ipLinked ? $minAccts : null,
                 'ip_linked' => $ipLinked,
+                'vpn_linked' => $vpnLinked,
                 'pw_match' => $pwMatch,
                 'name_similar' => $nameSim,
                 'indirect' => $indirect,
@@ -222,21 +268,23 @@ class CollusionDetector
                 for ($j = $i + 1; $j < $cnt; $j++) {
                     $a = $nodes[$i]; $b = $nodes[$j];
                     if (isset($edgeKey["$a-$b"])) continue;
-                    $shared = [];
+                    $shared = []; $weak = [];
                     foreach (array_intersect_key($ipByPlayer[$a] ?? [], $ipByPlayer[$b] ?? []) as $ip => $_) {
-                        if (($ipAccounts[$ip] ?? PHP_INT_MAX) <= self::IDENTITY_MAX_ACCOUNTS) $shared[] = $ip;
+                        if (($ipAccounts[$ip] ?? PHP_INT_MAX) > self::IDENTITY_MAX_ACCOUNTS) continue;
+                        if (isset($this->weakIps[$ip])) $weak[] = $ip; else $shared[] = $ip;
                     }
                     $pw = isset($pwByPlayer[$a], $pwByPlayer[$b]) && $pwByPlayer[$a] === $pwByPlayer[$b];
-                    if (!$shared && !$pw) continue;
+                    if (!$shared && !$pw && !$weak) continue;
                     $min = null;
                     foreach ($shared as $ip) $min = $min === null ? $ipAccounts[$ip] : min($min, $ipAccounts[$ip]);
                     $edges[] = [
                         'a' => $a, 'b' => $b,
                         'tables' => 0,
                         'last_seen' => null,
-                        'shared_ips' => $shared,
+                        'shared_ips' => array_merge($shared, $weak),
                         'min_ip_accounts' => $min,
                         'ip_linked' => (bool) $shared,
+                        'vpn_linked' => !$shared && !$pw,
                         'pw_match' => $pw,
                         'name_similar' => $this->nameSimilar($meta[$a]->nickname ?? '', $meta[$b]->nickname ?? ''),
                         'indirect' => false,
@@ -789,9 +837,12 @@ class CollusionDetector
         }
 
         $lastSeen = null; $pwMatch = false; $nameSim = false; $minAccts = null;
-        $ips = []; $indirect = [];
+        $ips = []; $indirect = []; $vpnPairs = [];
         foreach ($edges as $e) {
             if (!isset($set[$e['a']], $set[$e['b']])) continue;
+            if (!empty($e['vpn_linked'])) {
+                $vpnPairs[] = [($meta[$e['a']]->nickname ?? '?'), ($meta[$e['b']]->nickname ?? '?'), count($e['shared_ips'])];
+            }
             if (!empty($e['indirect'])) {
                 $indirect[] = [($meta[$e['a']]->nickname ?? '?'), ($meta[$e['b']]->nickname ?? '?'), $e['tables']];
             }
@@ -861,9 +912,12 @@ class CollusionDetector
             'last_seen'     => $lastSeen,
             'recent_games'  => $recent, // [{name, start_time}], newest first, last 72 h
             'shared_ips'    => $sharedList = array_values(array_slice(array_keys($ips), 0, 20)),
-            'ip_gaps'       => $this->ipTimeGaps($sharedList, $memberIds),
+            'ip_gaps'       => $this->ipTimeGaps($sharedList, $memberIds, $pairGaps),
+            // ip => [[nickA, nickB, hours|null], ...] - the gap per account pair
+            'ip_gap_pairs'  => $this->namePairGaps($pairGaps, $meta),
             'min_ip_accounts' => $minAccts,
             'indirect_pairs' => $indirect, // [nickA, nickB, tables]: same table, linked only via the ring
+            'vpn_pairs'     => $vpnPairs,  // [nickA, nickB, #VPN IPs]: linked only through VPN exits of one identity
             'pw_match'      => $pwMatch,
             'name_similar'  => $nameSim,
             'confidence'    => $this->confidence($pwMatch, $nameSim, $minAccts),
@@ -912,8 +966,9 @@ class CollusionDetector
      *
      * @return array<string,?int>
      */
-    protected function ipTimeGaps(array $ips, array $playerIds): array
+    protected function ipTimeGaps(array $ips, array $playerIds, ?array &$pairGaps = null): array
     {
+        $pairGaps = [];
         $out = array_fill_keys($ips, null);
         $playerIds = array_values(array_filter(array_map('intval', $playerIds)));
         if (!$ips || count($playerIds) < 2) return $out;
@@ -930,24 +985,98 @@ class CollusionDetector
             $to   = $r->disconnected_at !== null ? (int) strtotime((string) $r->disconnected_at) : $from;
             $iv[$r->ip][(int) $r->player_id][] = [$from, $to];
         }
+        // Per account pair: one IP shared by A+B at the same time and by
+        // A+C weeks apart must not show as "same time" for A+C (Fall
+        // 179.43.189.85: Sleepy/0ffense 0 h masked patcher 17 h).
         foreach ($iv as $ip => $byPlayer) {
             if (count($byPlayer) < 2) continue;
             $min = null;
             $players = array_keys($byPlayer);
+            sort($players);
             for ($i = 0; $i < count($players); $i++) {
                 for ($j = $i + 1; $j < count($players); $j++) {
+                    $pmin = null;
                     foreach ($byPlayer[$players[$i]] as [$a0, $a1]) {
                         foreach ($byPlayer[$players[$j]] as [$b0, $b1]) {
                             $gap = max(0, max($a0, $b0) - min($a1, $b1));
-                            $min = $min === null ? $gap : min($min, $gap);
-                            if ($min === 0) break 4;
+                            $pmin = $pmin === null ? $gap : min($pmin, $gap);
+                            if ($pmin === 0) break 2;
                         }
                     }
+                    $pairGaps[$ip][] = [$players[$i], $players[$j], (int) round($pmin / 3600)];
+                    $min = $min === null ? $pmin : min($min, $pmin);
                 }
             }
             $out[$ip] = $min === null ? null : (int) round($min / 3600);
         }
         return $out;
+    }
+
+    /** ipTimeGaps' $pairGaps with nicknames instead of ids, at most 10 pairs per IP. */
+    protected function namePairGaps(array $pairGaps, array $meta): array
+    {
+        $out = [];
+        foreach ($pairGaps as $ip => $pairs) {
+            usort($pairs, fn ($x, $y) => $x[2] <=> $y[2]);
+            foreach (array_slice($pairs, 0, 10) as [$a, $b, $h]) {
+                $out[$ip][] = [$meta[$a]->nickname ?? (string) $a, $meta[$b]->nickname ?? (string) $b, $h];
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Account pairs that used one weak IP within WEAK_IP_CONCURRENT_HOURS
+     * of each other (session times; last_ip alone has none).
+     *
+     * @return array<string,true> "ip|a|b" with a < b
+     */
+    protected function weakConcurrentPairs(array $ipByPlayer): array
+    {
+        if (!$this->weakIps) return [];
+        $users = [];
+        foreach ($ipByPlayer as $pid => $set) {
+            foreach ($set as $ip => $_) if (isset($this->weakIps[$ip])) $users[$ip][] = $pid;
+        }
+        $ips = array_keys(array_filter($users, fn ($u) => count($u) >= 2));
+        $out = [];
+        foreach (array_chunk($ips, 200) as $chunk) {
+            $pairs = [];
+            $this->ipTimeGaps($chunk, array_values(array_unique(array_merge(...array_map(fn ($ip) => $users[$ip], $chunk)))), $pairs);
+            foreach ($pairs as $ip => $list) {
+                foreach ($list as [$a, $b, $h]) {
+                    if ($h <= self::WEAK_IP_CONCURRENT_HOURS) $out["$ip|" . min($a, $b) . '|' . max($a, $b)] = true;
+                }
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Shared candidate IPs (>= 2 of the given accounts, <= $ipMax accounts
+     * globally) that ipapi.is classifies as VPN/proxy/Tor/relay.
+     * Unknown IPs (no key, day budget used up) stay "strong" - same as
+     * before the classification existed.
+     *
+     * @return array<string,true>
+     */
+    protected function classifyWeakIps(array $ipByPlayer, array $ipAccounts, int $ipMax): array
+    {
+        $svc = app(IpReputationService::class);
+        if (!$svc->enabled()) return [];
+        $seen = [];
+        foreach ($ipByPlayer as $set) {
+            foreach ($set as $ip => $_) $seen[$ip] = ($seen[$ip] ?? 0) + 1;
+        }
+        $cand = [];
+        foreach ($seen as $ip => $n) {
+            if ($n >= 2 && ($ipAccounts[$ip] ?? PHP_INT_MAX) <= $ipMax) $cand[] = (string) $ip;
+        }
+        $weak = [];
+        foreach ($svc->lookupMany($cand) as $ip => $info) {
+            if ($info !== null && in_array($info['kind'] ?? '', self::WEAK_IP_KINDS, true)) $weak[$ip] = true;
+        }
+        return $weak;
     }
 
     /** Number of ranked tables where >= 2 of the ring's members sat. */
@@ -989,9 +1118,15 @@ class CollusionDetector
     {
         $links = [];
         $byIp = [];
+        $byWeakIp = [];
         foreach ($ids as $id) {
             foreach ($ipByPlayer[$id] ?? [] as $ip => $_) {
-                if (($ipAccounts[$ip] ?? PHP_INT_MAX) <= self::IDENTITY_MAX_ACCOUNTS) $byIp[$ip][] = $id;
+                $n = $ipAccounts[$ip] ?? PHP_INT_MAX;
+                if (isset($this->weakIps[$ip])) {
+                    if ($n <= $this->weakIpMax) $byWeakIp[$ip][] = $id;
+                } elseif ($n <= self::IDENTITY_MAX_ACCOUNTS) {
+                    $byIp[$ip][] = $id;
+                }
             }
         }
         $byPw = [];
@@ -1002,6 +1137,38 @@ class CollusionDetector
             foreach ($groups as $g) {
                 for ($i = 1, $n = count($g); $i < $n; $i++) $links[] = ['a' => $g[0], 'b' => $g[$i]];
             }
+        }
+        $roots = [];
+        foreach ($this->components($links) as $comp) {
+            $r = min($comp);
+            foreach ($comp as $id) $roots[(int) $id] = $r;
+        }
+        if (!$byWeakIp) return $roots;
+
+        // VPN exits: join two identities (strong clusters or single accounts)
+        // only when they share >= MIN_WEAK_IPS DIFFERENT exits, or were on
+        // one exit at the same time.
+        $rootOf = fn ($id) => $roots[$id] ?? $id;
+        $shared = []; // "rootA|rootB" => [ip => true]
+        $concurrent = []; // "rootA|rootB" => true
+        foreach ($byWeakIp as $ip => $g) {
+            sort($g);
+            for ($i = 0, $n = count($g); $i < $n; $i++) {
+                for ($j = $i + 1; $j < $n; $j++) {
+                    $ra = $rootOf($g[$i]); $rb = $rootOf($g[$j]);
+                    if ($ra === $rb) continue;
+                    $key = min($ra, $rb) . '|' . max($ra, $rb);
+                    $shared[$key][$ip] = true;
+                    if (isset($this->weakConcurrent["$ip|{$g[$i]}|{$g[$j]}"])) $concurrent[$key] = true;
+                }
+            }
+        }
+        $links = [];
+        foreach ($roots as $id => $r) $links[] = ['a' => $id, 'b' => $r];
+        foreach ($shared as $key => $set) {
+            if (count($set) < self::MIN_WEAK_IPS && !isset($concurrent[$key])) continue;
+            [$a, $b] = explode('|', $key);
+            $links[] = ['a' => (int) $a, 'b' => (int) $b];
         }
         $roots = [];
         foreach ($this->components($links) as $comp) {
