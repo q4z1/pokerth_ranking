@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Console\Commands\GameServerAttackCheck;
+use App\Services\GameServerAttackDetector;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
@@ -24,7 +25,7 @@ class GameServerAlertsController extends Controller
   {
     $limit = max(10, min(1000, (int) $request->query('limit', 200)));
     $list = GameServerAttackCheck::readAlerts($limit);
-    return ['success' => true, 'list' => $list] + $this->unseenInfo($list);
+    return ['success' => true, 'list' => $list, 'proxy_ips' => GameServerAttackDetector::proxyIps()] + $this->unseenInfo($list);
   }
 
   /** Nur Zähler fürs Badge - wird minütlich gepollt. */

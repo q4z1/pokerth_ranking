@@ -36,10 +36,8 @@ use Illuminate\Support\Facades\DB;
 class CollusionDetector
 {
     /** Webclient proxy + loopback: would otherwise link completely unrelated accounts. */
-    protected const EXCLUDE_IPS = [
-        '10.7.7.160', '::ffff:10.7.7.160',
-        '127.0.0.1', '::ffff:127.0.0.1', '::1',
-    ];
+    /** Loopback; dazu kommen die Webclient-Proxy-IPs aus PTH_PROXY_IPS (.env). */
+    private const LOOPBACK_IPS = ['127.0.0.1', '::ffff:127.0.0.1', '::1'];
 
     private const BOT_NICKS = ['bbcbot'];
 
@@ -1215,7 +1213,7 @@ class CollusionDetector
     protected function usableIp(?string $ip): bool
     {
         if ($ip === null || $ip === '') return false;
-        if (in_array($ip, self::EXCLUDE_IPS, true)) return false;
+        if (in_array($ip, array_merge(GameServerAttackDetector::proxyIps(), self::LOOPBACK_IPS), true)) return false;
         return (bool) filter_var($ip, FILTER_VALIDATE_IP);
     }
 

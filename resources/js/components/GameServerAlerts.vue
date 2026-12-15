@@ -18,7 +18,7 @@
                         <div class="admin-muted">Window {{ row.window_from }} – {{ row.ts }} · rule <code>{{ row.rule }}</code></div>
                         <pre v-if="row.samples && row.samples.length" class="gsalert__samples">{{ row.samples.join('\n') }}</pre>
                         <div v-if="isProxy(row.ip)" class="admin-muted">
-                            10.7.7.160 is the /pthlive webclient proxy – the real IPs are only in nginx <code>pokerth_access.log</code>.
+                            {{ row.ip }} is the /pthlive webclient proxy (also used by admin-bot) – the real IPs are only in nginx <code>pokerth_access.log</code>.
                         </div>
                     </div>
                 </template>
@@ -48,7 +48,6 @@
 import AdminPanel from './AdminPanel.vue'
 import { apiGet, notice, reportError } from '../admin/adminUtils.js'
 
-const PROXY_IPS = ['10.7.7.160', '::ffff:10.7.7.160']
 
 export default {
     name: 'GameServerAlerts',
@@ -58,20 +57,23 @@ export default {
         seenId: { type: Number, default: 0 },
     },
     data() {
-        return { rows: [], loading: false }
+        return { rows: [], proxyIps: [], loading: false }
     },
     mounted() {
         this.load()
     },
     methods: {
         isProxy(ip) {
-            return PROXY_IPS.includes(ip)
+            return this.proxyIps.includes(ip) // aus PTH_PROXY_IPS (.env), kommt mit der API
         },
         async load() {
             this.loading = true
             try {
                 const data = await apiGet('/gameserver/alerts')
-                if (data.success) this.rows = data.list
+                if (data.success) {
+                    this.rows = data.list
+                    this.proxyIps = data.proxy_ips || []
+                }
                 else notice(data.msg || 'Could not load the alerts.', 'warning')
             } catch (err) {
                 reportError(err, 'Could not load the alerts.')

@@ -188,8 +188,8 @@ class GameServerAttackCheck extends Command
             $body .= "\n";
         }
         $body .= "Details: " . self::ADMIN_URL . " → Logs → Game-Server Alerts\n";
-        if (collect($alerts)->contains(fn ($a) => in_array($a['ip'], GameServerAttackDetector::PROXY_IPS, true))) {
-            $body .= "Note: 10.7.7.160 is the /pthlive webclient proxy - the real IPs are only in nginx pokerth_access.log.\n";
+        if (collect($alerts)->contains(fn ($a) => in_array($a['ip'], GameServerAttackDetector::proxyIps(), true))) {
+            $body .= "Note: " . GameServerAttackDetector::proxyIps()[0] . " is the /pthlive webclient proxy (also used by admin-bot) - the real IPs are only in nginx pokerth_access.log.\n";
         }
 
         $this->sendMail($to, $subject, $body);

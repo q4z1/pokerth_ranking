@@ -22,10 +22,8 @@ use Illuminate\Support\Facades\DB;
  */
 class RingTracker
 {
-    private const EXCLUDE_IPS = [
-        '10.7.7.160', '::ffff:10.7.7.160',
-        '127.0.0.1', '::ffff:127.0.0.1', '::1',
-    ];
+    /** Loopback; dazu kommen die Webclient-Proxy-IPs aus PTH_PROXY_IPS (.env). */
+    private const LOOPBACK_IPS = ['127.0.0.1', '::ffff:127.0.0.1', '::1'];
 
     private const BANNED = 4; // ReportStats::PLAYER_BANNED
 
@@ -356,7 +354,7 @@ class RingTracker
 
     private function usableIp(?string $ip): bool
     {
-        if ($ip === null || $ip === '' || in_array($ip, self::EXCLUDE_IPS, true)) return false;
+        if ($ip === null || $ip === '' || in_array($ip, array_merge(GameServerAttackDetector::proxyIps(), self::LOOPBACK_IPS), true)) return false;
         return (bool) filter_var($ip, FILTER_VALIDATE_IP);
     }
 }

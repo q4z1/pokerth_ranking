@@ -33,8 +33,12 @@ class GameServerAttackDetector
      * Der Webclient-Proxy (/pthlive -> ws-backend). Alle Browser-Clients
      * erscheinen am Game-Server mit dieser IP, die echte steht nur im
      * nginx pokerth_access.log (Feld 1). admin-bot kommt ebenfalls von hier.
+     * Kommt aus PTH_PROXY_IPS in der .env (config services.webclient_proxy.ips).
      */
-    public const PROXY_IPS = ['10.7.7.160', '::ffff:10.7.7.160'];
+    public static function proxyIps(): array
+    {
+        return (array) config('services.webclient_proxy.ips', []);
+    }
 
     private const LOOPBACK_IPS = ['127.0.0.1', '::ffff:127.0.0.1', '::1'];
 
@@ -140,7 +144,7 @@ class GameServerAttackDetector
         }
 
         // --- Session-Muster ----------------------------------------------------
-        $exclude = array_merge(self::PROXY_IPS, self::LOOPBACK_IPS);
+        $exclude = array_merge(self::proxyIps(), self::LOOPBACK_IPS);
         $marks = implode(',', array_fill(0, count($exclude), 'INET6_ATON(?)'));
         $rows = DB::select(
             "SELECT " . self::NIP . " i, COUNT(DISTINCT nick) n, GROUP_CONCAT(DISTINCT nick SEPARATOR '\n') nicks
@@ -155,14 +159,15 @@ class GameServerAttackDetector
                 (int) $r->n, []);
         }
 
-        $proxyMarks = implode(',', array_fill(0, count(self::PROXY_IPS), 'INET6_ATON(?)'));
-        $r = DB::selectOne(
+        $proxyIps = self::proxyIps();
+        $proxyMarks = implode(',', array_fill(0, count($proxyIps), 'INET6_ATON(?)'));
+        $r = !$proxyIps ? null : DB::selectOne(
             "SELECT COUNT(*) c, COUNT(DISTINCT nick) n FROM server_session
               WHERE connected_at BETWEEN ? AND ? AND is_guest = 1 AND ip IN ($proxyMarks) AND nick <> 'admin-bot'",
-            array_merge([$from, $to], self::PROXY_IPS)
+            array_merge([$from, $to], $proxyIps)
         );
         if ($r && $r->c >= 20) {
-            $findings[] = $this->finding('webclient_guest_flood', 'warning', self::PROXY_IPS[0],
+            $findings[] = $this->finding('webclient_guest_flood', 'warning', $proxyIps[0],
                 'Guest flood via webclient (/pthlive)',
                 "{$r->c} guest sessions ({$r->n} nicks) through the /pthlive proxy within $minutes min - real IPs only in nginx pokerth_access.log",
                 (int) $r->c, []);

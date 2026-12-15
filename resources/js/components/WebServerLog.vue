@@ -121,7 +121,7 @@
 import AdminPanel from './AdminPanel.vue'
 import BarChartComponent from './BarChartComponent.vue'
 import LineChartComponent from './LineChartComponent.vue'
-import { apiGet, formatDateTime, notice, reportError } from '../admin/adminUtils.js'
+import { apiGet, formatDateTime as formatRawDateTime, notice, reportError } from '../admin/adminUtils.js'
 import { CHART_TEXT_COLOR, CHART_GRID_COLOR } from '../chartColors.js'
 import { attackBandsPlugin } from '../admin/chartPlugins.js'
 
@@ -157,10 +157,19 @@ export default {
         }
     },
     computed: {
+        // Zeitzone des Besuchers; alle Zeiten vom Server sind UTC und werden
+        // fuer die Anzeige in diese Zone umgerechnet.
+        localZone() {
+            try {
+                return Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time'
+            } catch (e) {
+                return 'local time'
+            }
+        },
         subtitle() {
             if (!this.data || !this.data.window) return ''
             const w = this.data.window
-            return `${w.from} – ${w.to} UTC · ${this.data.series.length} samples`
+            return `${this.formatDateTime(w.from)} – ${this.formatDateTime(w.to)} ${this.localZone} · ${this.data.series.length} samples`
         },
         hasFullUniqueData() {
             return !!this.data && this.data.series.length > 0 && this.data.series.every((p) => p.unique_ips !== null)
@@ -337,15 +346,27 @@ export default {
         this.load()
     },
     methods: {
-        formatDateTime,
+        // UTC-Zeitstempel vom Server ("YYYY-MM-DD HH:MM:SS") in die Ortszeit
+        // des Besuchers zerlegen; null, wenn der Wert nicht lesbar ist.
+        localParts(ts) {
+            if (!ts) return null
+            const ms = this.tsMs(ts)
+            if (Number.isNaN(ms)) return null
+            const d = new Date(ms)
+            const p = (n) => String(n).padStart(2, '0')
+            return { y: d.getFullYear(), mo: p(d.getMonth() + 1), d: p(d.getDate()), h: p(d.getHours()), mi: p(d.getMinutes()) }
+        },
+        formatDateTime(ts) {
+            const l = this.localParts(ts)
+            return l ? `${l.y}-${l.mo}-${l.d} ${l.h}:${l.mi}` : formatRawDateTime(ts)
+        },
         hourLabel(h) {
             return h < 24 ? `Last ${h}h` : `Last ${h / 24} day${h === 24 ? '' : 's'}`
         },
         tsLabel(ts) {
-            const m = String(ts).match(/^\d{4}-(\d{2})-(\d{2}) (\d{2}):(\d{2})/)
-            if (!m) return ts
-            const [, mo, d, h, mi] = m
-            return this.hours <= 24 ? `${h}:${mi}` : `${d}.${mo} ${h}:${mi}`
+            const l = this.localParts(ts)
+            if (!l) return ts
+            return this.hours <= 24 ? `${l.h}:${l.mi}` : `${l.d}.${l.mo} ${l.h}:${l.mi}`
         },
         tsMs(ts) {
             return Date.parse(String(ts).replace(' ', 'T') + 'Z')

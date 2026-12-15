@@ -53,6 +53,18 @@ return [
         'daily_limit' => (int) env('IPAPI_IS_DAILY_LIMIT', 950),
     ],
 
+    // Webclient-Proxy (/pthlive): alle Browser-Clients und admin-bot erscheinen
+    // am Game-Server mit der IP der Webserver-VM. Diese IPs gelten nicht als
+    // Spieler-IP (Alarm-Check, Collusion, Ring-Tracker, Dashboard).
+    // PTH_PROXY_IPS kommagetrennt, die aktuelle zuerst; frühere bleiben für die
+    // historischen Sessions drin. Die IPv4-mapped-Form (::ffff:) wird ergänzt.
+    'webclient_proxy' => [
+        'ips' => array_values(array_unique(array_merge(...array_map(
+            fn ($ip) => filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ? [$ip, '::ffff:' . $ip] : [$ip],
+            array_values(array_filter(array_map('trim', explode(',', (string) env('PTH_PROXY_IPS', '')))))
+        ) ?: [[]]))),
+    ],
+
     // Admin-Bot für Live-Aktionen über die WebSocket-Schnittstelle des
     // Game-Servers, siehe App\Services\GameServerAdminClient. Host/Port/Pfad
     // entsprechen dem nginx-Upstream von /pthlive. Das Konto muss in

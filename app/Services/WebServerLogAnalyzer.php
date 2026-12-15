@@ -385,6 +385,9 @@ class WebServerLogAnalyzer
         return $first['ts'] ?? null;
     }
 
+    // Alle Zeitangaben an das Dashboard in UTC (wie visitor_log/attack_events);
+    // die Umrechnung in die Ortszeit des Besuchers macht WebServerLog.vue.
+    // date() lieferte hier App-Zeit (Europe/Berlin) und passte nicht dazu.
     private function currentStatus(): array
     {
         $enabled = Storage::disk('local')->exists(self::ENABLED_SINCE_FILE);
@@ -394,7 +397,7 @@ class WebServerLogAnalyzer
         if ($enabled) {
             $ts = (int) trim(Storage::disk('local')->get(self::ENABLED_SINCE_FILE));
             if ($ts > 0) {
-                $since = date('Y-m-d H:i:s', $ts);
+                $since = gmdate('Y-m-d H:i:s', $ts);
                 $minutes = round((time() - $ts) / 60, 1);
             }
         }
@@ -403,7 +406,7 @@ class WebServerLogAnalyzer
         if (Storage::disk('local')->exists(self::WINDOW_FILE)) {
             $until = (int) trim(Storage::disk('local')->get(self::WINDOW_FILE));
             if ($until > time()) {
-                $graceUntil = date('Y-m-d H:i:s', $until);
+                $graceUntil = gmdate('Y-m-d H:i:s', $until);
             }
         }
 
