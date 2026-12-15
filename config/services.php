@@ -33,6 +33,8 @@ return [
     // Lobby-Chat-Mitschnitt des Game-Servers (JSON Lines), siehe
     // Admin\LogsController::lobbyChat().
     'lobby_chat_log' => env('LOBBY_CHAT_LOG', base_path('../images/avatars/game/chatlog/lobby-chat.log')),
+    // file = alter Mitschnitt (JSON Lines), db = lobby_chat_log (Game-Server ab VM-Umzug 12/2026)
+    'lobby_chat_source' => env('LOBBY_CHAT_SOURCE', 'file'),
 
     // Über das Backend gesendete Global Notices (JSON Lines). Der Game-Server
     // schreibt Broadcasts nicht ins Chat-Log, deshalb mischt lobbyChat() sie

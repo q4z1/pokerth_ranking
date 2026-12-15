@@ -30,11 +30,12 @@
                 v-for="row in filteredRows"
                 :key="row.key"
                 class="lobbychat__line"
-                :class="{ 'is-translated': row.shown, 'is-notice': row.ch === 'notice' }"
+                :class="{ 'is-translated': row.shown, 'is-notice': row.ch === 'notice', 'is-muted': row.muted }"
             >
                 <span class="lobbychat__time" :title="row.time">{{ formatTime(row.ts) }}</span>
                 <span v-if="row.ch === 'notice'" class="lobbychat__name" :title="'Global notice sent by ' + row.name">📢 Global notice:</span>
                 <a v-else class="lobbychat__name" href="#" title="Filter by this player" @click.prevent="search = row.name">{{ row.name }}:</a>
+                <span v-if="row.muted" class="lobbychat__muted" title="Shadow-muted: only the sender saw this message">🔇</span>
                 <span class="lobbychat__msg">
                     <i v-if="row.shown">{{ row.translation }}</i>
                     <template v-else>{{ row.msg }}</template>

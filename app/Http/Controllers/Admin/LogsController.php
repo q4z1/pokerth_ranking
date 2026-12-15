@@ -58,19 +58,23 @@ class LogsController extends AdminBaseController
     $limit = (int) $request->query('limit', 1000);
     $limit = max(100, min(20000, $limit));
 
-    $path = config('services.lobby_chat_log');
-    $rotated = $path . '.1';
-    if (!is_readable($path) && !is_readable($rotated)) {
-      return ['success' => false, 'msg' => 'Lobby chat log not found.'];
-    }
+    if (config('services.lobby_chat_source') === 'db') {
+      [$list, $modified] = $this->chatRowsFromDb($limit);
+    } else {
+      $path = config('services.lobby_chat_log');
+      $rotated = $path . '.1';
+      if (!is_readable($path) && !is_readable($rotated)) {
+        return ['success' => false, 'msg' => 'Lobby chat log not found.'];
+      }
 
-    $lines = is_readable($path) ? $this->tailLines($path, $limit) : [];
-    if (count($lines) < $limit && is_readable($rotated)) {
-      $lines = array_merge($this->tailLines($rotated, $limit - count($lines)), $lines);
-    }
+      $lines = is_readable($path) ? $this->tailLines($path, $limit) : [];
+      if (count($lines) < $limit && is_readable($rotated)) {
+        $lines = array_merge($this->tailLines($rotated, $limit - count($lines)), $lines);
+      }
 
-    $list = $this->chatRows($lines);
-    $modified = is_readable($path) ? filemtime($path) : filemtime($rotated);
+      $list = $this->chatRows($lines);
+      $modified = is_readable($path) ? filemtime($path) : filemtime($rotated);
+    }
 
     // Global Notices nur aus dem Zeitraum des Chat-Ausschnitts, sonst
     // stünden alte Notices vor dem ersten geladenen Chat-Eintrag.
@@ -97,6 +101,37 @@ class LogsController extends AdminBaseController
     ];
   }
 
+  /**
+   * Die letzten $limit Nachrichten aus lobby_chat_log, im selben Format wie
+   * chatRows(). sent_at ist Server-Ortszeit (Europe/Berlin = App-Zeitzone),
+   * daraus wird ts/time (UTC) wie im alten Dateiformat.
+   */
+  private function chatRowsFromDb(int $limit): array
+  {
+    $rows = DB::table('lobby_chat_log')
+      ->orderBy('sent_at', 'DESC')->orderBy('chat_id', 'DESC')
+      ->limit($limit)
+      ->get(['chat_id', 'sent_at', 'player_id', 'player_name', 'message', 'shadow_muted'])
+      ->reverse()->values();
+
+    $tz = new \DateTimeZone(config('app.timezone'));
+    $list = [];
+    foreach ($rows as $r) {
+      $ts = (new \DateTimeImmutable($r->sent_at, $tz))->getTimestamp();
+      $list[] = [
+        'ts'    => $ts,
+        'time'  => gmdate('Y-m-d\\TH:i:s\\Z', $ts),
+        'name'  => (string) $r->player_name,
+        'pid'   => (int) $r->player_id,
+        'ch'    => 'lobby',
+        'msg'   => (string) $r->message,
+        'muted' => (bool) $r->shadow_muted,
+      ];
+    }
+    $modified = $list ? end($list)['ts'] : time();
+    return [$list, $modified];
+  }
+
   /** JSON-Lines-Zeilen des Chat-Logs → Zeilen für das Backend. */
   private function chatRows(array $lines): array
   {
@@ -111,6 +146,8 @@ class LogsController extends AdminBaseController
         'pid'  => isset($row['pid']) ? (int) $row['pid'] : null,
         'ch'   => (string) ($row['ch'] ?? 'lobby'),
         'msg'  => (string) $row['msg'],
+        // Shadow-gemutet: nur der Absender selbst hat die Nachricht gesehen.
+        'muted' => !empty($row['muted']),
       ];
     }
     return $list;

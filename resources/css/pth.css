@@ -424,6 +424,18 @@ html.internals a.lobbychat__name {
     color: var(--el-color-warning-dark-2);
 }
 
+/* Shadow-gemutete Nachrichten: hat nur der Absender gesehen. */
+.lobbychat__line.is-muted .lobbychat__msg {
+    opacity: 0.55;
+    text-decoration: line-through;
+    text-decoration-color: var(--el-color-danger-light-5);
+}
+
+.lobbychat__muted {
+    margin-right: 0.25rem;
+    cursor: help;
+}
+
 /* Game-Server Messages: Kopie von server_messages.log, sonst wie der Lobby-Chat. */
 .srvmsg {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
