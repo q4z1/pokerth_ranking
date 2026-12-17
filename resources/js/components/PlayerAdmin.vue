@@ -193,7 +193,15 @@
                 <template #default="{ row }">
                     <span v-if="row.table" class="player-admin__table" :title="row.table_title">
                         <span class="player-admin__table-state" :class="{ 'is-running': row.table_running }" />
-                        <span v-if="row.table_spectator" title="spectating">👁 </span>{{ row.table }}
+                        <span v-if="row.table_spectator" title="spectating">👁 </span>
+                        <span class="player-admin__table-name">{{ row.table }}</span>
+                        <el-tag
+                            v-if="row.table_type"
+                            class="player-admin__table-type"
+                            size="small"
+                            :type="row.table_type === 'ranking' ? 'primary' : 'info'"
+                            disable-transitions
+                        >{{ row.table_type === 'ranking' ? 'rank' : 'custom' }}</el-tag>
                     </span>
                     <span v-else-if="row.table_known" class="admin-muted">lobby</span>
                     <span v-else class="admin-muted" :title="lobbyError || 'Loading the lobby from the game server …'">{{ lobbyError ? '?' : '…' }}</span>
@@ -510,7 +518,7 @@ export default {
             sort: 'last_login',
             dir: 'desc',
             total: 0,
-            pageSize: 50,
+            pageSize: 100,
             onlineTotal: null,
             geoip: true,
             requestNo: 0,
@@ -549,8 +557,9 @@ export default {
                     ...row,
                     table: seat?.table ?? null,
                     table_running: !!seat?.running,
+                    table_type: seat?.type ?? null,
                     table_spectator: !!seat?.spectator,
-                    table_title: seat?.table ? `${seat.running ? 'Running' : 'Open'} table${seat.spectator ? ', spectating' : ''}` : null,
+                    table_title: seat?.table ? `${seat.table} – ${seat.running ? 'running' : 'open'} ${seat.type === 'ranking' ? 'ranking' : 'custom'} game${seat.spectator ? ', spectating' : ''}` : null,
                     // Nur wenn der Snapshot den Spieler kennt, ist "lobby" eine Aussage.
                     table_known: !!seat,
                 }
@@ -673,12 +682,14 @@ export default {
                     this.lobbyError = data.msg || 'Could not read the lobby.'
                     return
                 }
-                const running = new Map((data.games || []).map((g) => [g.id, g.running]))
+                const games = new Map((data.games || []).map((g) => [g.id, g]))
                 const seats = new Map()
                 for (const p of data.players || []) {
+                    const game = p.game_id !== null ? games.get(p.game_id) : undefined
                     seats.set((p.name || '').toLowerCase(), {
                         table: p.game,
-                        running: p.game_id !== null && !!running.get(p.game_id),
+                        running: !!game?.running,
+                        type: game?.type ?? null,
                         spectator: !!p.spectator,
                     })
                 }
@@ -941,9 +952,15 @@ export default {
     align-items: center;
     gap: 6px;
     max-width: 100%;
+    white-space: nowrap;
+}
+.player-admin__table-name {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
+}
+.player-admin__table-type {
+    flex-shrink: 0;
 }
 .player-admin__table-state {
     flex-shrink: 0;
