@@ -47,6 +47,7 @@
                     <el-option label="All" value="all" />
                     <el-option label="Not banned" value="active" />
                     <el-option label="Banned" value="banned" />
+                    <el-option label="Suspects" value="suspect" />
                 </el-select>
                 <el-checkbox v-model="filters.online" label="Online only" @change="reload" />
             </template>
@@ -87,6 +88,7 @@
                     <el-link type="primary" :underline="false" @click="openDetail(row)">{{ row.username }}</el-link>
                     <el-tag v-if="row.banned" size="small" type="danger" disable-transitions>banned</el-tag>
                     <el-tag v-if="row.muted" size="small" type="warning" effect="plain" disable-transitions>muted</el-tag>
+                    <suspect-tag :suspect="row.suspect" @open="openDetail" />
                 </template>
             </el-table-column>
             <el-table-column prop="last_login" label="Last login" width="150" sortable="custom">
@@ -165,6 +167,8 @@
                     <span v-else>{{ row.username }}</span>
                     <el-tag v-if="row.guest" size="small" type="info" disable-transitions>guest</el-tag>
                     <el-tag v-if="row.banned" size="small" type="danger" disable-transitions>banned</el-tag>
+                    <el-tag v-if="row.muted" size="small" type="warning" effect="plain" disable-transitions>muted</el-tag>
+                    <suspect-tag :suspect="row.suspect" @open="openDetail" />
                 </template>
             </el-table-column>
             <el-table-column prop="online_since" label="Online since" width="150" sortable="custom">
@@ -218,6 +222,8 @@
         <p class="player-admin__note admin-muted">
             Online = open session in the current game-server run, refreshed every 30 s. Times are server time (Europe/Berlin).
             “IP shared” = distinct registered nicks on that IP in the last 14 days (guests not counted).
+            “Suspect” = account younger than 30 days that shared an IP with a banned or muted account (within 14 days, IPs with
+            more than 5 accounts ignored) or uses a blacklisted avatar – a hint, not proof.
             <template v-if="geoip">
                 <a href="https://db-ip.com" target="_blank" rel="noopener">IP Geolocation by DB-IP</a>.
             </template>
@@ -493,6 +499,7 @@ import {
 } from '../admin/adminUtils.js'
 import { GeoCell, IpCell, ReportsCell, SharedCell } from '../admin/playerCells.js'
 import IpTypeTag from './IpTypeTag.vue'
+import SuspectTag from './SuspectTag.vue'
 
 const PLATFORMS = ['', 'Windows', 'Linux', 'macOS', 'Android', 'iOS']
 const CLIENT_TYPES = { 1: 'Qt Widget', 2: 'QML', 3: 'Web' }
@@ -503,7 +510,7 @@ const PM_MAX_BYTES = 128
 
 export default {
     name: 'PlayerAdmin',
-    components: { AdminPanel, IpCell, IpTypeTag, GeoCell, SharedCell, ReportsCell },
+    components: { AdminPanel, IpCell, IpTypeTag, GeoCell, SharedCell, ReportsCell, SuspectTag },
     mixins: [listMixin],
     emits: ['show-reports'],
     data() {

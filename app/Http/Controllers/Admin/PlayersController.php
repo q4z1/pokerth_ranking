@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Models\Player;
 use App\Services\AvatarBlacklistService;
+use App\Services\EvasionSuspects;
 use App\Services\GameServerAdminClient;
 use App\Services\GeoIpService;
 use App\Services\IpReputationService;
@@ -35,7 +36,7 @@ class PlayersController extends AdminBaseController
    *
    * Filter: q (Nick-Teilstring oder exakte ID), ip (Präfix, volle Adresse oder
    * IPv4-CIDR), ip_scope (last = player.last_ip, any = jede IP aus
-   * server_session), status (all|active|banned), online (1 = nur online).
+   * server_session), status (all|active|banned|suspect), online (1 = nur online).
    * Online = offene Session im aktuellen Server-Run.
    */
   public function players(Request $request)
@@ -74,6 +75,13 @@ class PlayersController extends AdminBaseController
     $status = $request->query('status', 'all');
     if ($status === 'banned') $query->where('p.active', ReportStats::PLAYER_BANNED);
     else if ($status === 'active') $query->where('p.active', '<>', ReportStats::PLAYER_BANNED);
+    // Verdacht auf Bann-/Mute-Umgehung; inzwischen Gesperrte fallen trotz Cache sofort raus.
+    $suspects = app(EvasionSuspects::class)->all();
+    if ($status === 'suspect') {
+      $query->whereIn('p.player_id', array_keys($suspects))
+        ->where('p.active', '<>', ReportStats::PLAYER_BANNED)
+        ->whereRaw('(p.shadow_mute_until IS NULL OR p.shadow_mute_until <= NOW())');
+    }
     if ($request->boolean('online')) $query->whereNotNull('o.player_id');
 
     $total = (clone $query)->count();
@@ -102,7 +110,7 @@ class PlayersController extends AdminBaseController
       'page'    => $page,
       'per_page' => $perPage,
       'online_total' => DB::query()->fromSub($this->onlineSessionsQuery(), 'o')->count(),
-      'list' => $rows->map(function ($row) use ($totals, $recent, $shared, $geo) {
+      'list' => $rows->map(function ($row) use ($totals, $recent, $shared, $geo, $suspects) {
         return [
           'player_id'     => (int) $row->player_id,
           'username'      => $row->username,
@@ -112,6 +120,8 @@ class PlayersController extends AdminBaseController
           'country'       => $row->country_iso ?: null,
           'banned'        => (int) $row->active === ReportStats::PLAYER_BANNED,
           'muted'         => (bool) $row->muted,
+          'suspect'       => (int) $row->active === ReportStats::PLAYER_BANNED || $row->muted
+            ? null : ($suspects[(int) $row->player_id] ?? null),
           'online'        => !is_null($row->online_since),
           'online_since'  => $row->online_since,
           'online_ip'     => $row->online_ip,
@@ -141,15 +151,16 @@ class PlayersController extends AdminBaseController
       ->get([
         's.session_id', 's.player_id', 's.nick', 's.is_guest', 's.client_platform', 's.client_build_id',
         's.connected_at', 's.last_game_id', DB::raw('INET6_NTOA(s.ip) AS ip'),
-        'p.active', 'p.last_login',
+        'p.active', 'p.last_login', DB::raw('p.shadow_mute_until > NOW() AS muted'),
       ]);
+    $suspects = app(EvasionSuspects::class)->all();
     $shared = $this->sharedIpCounts($rows->pluck('ip')->filter()->unique()->values()->all());
     $geo = app(GeoIpService::class)->lookupMany($rows->pluck('ip'));
 
     return [
       'success' => true,
       'geoip'   => app(GeoIpService::class)->available(),
-      'list' => $rows->map(function ($row) use ($shared, $geo) {
+      'list' => $rows->map(function ($row) use ($shared, $geo, $suspects) {
         return [
           'session_id'   => (int) $row->session_id,
           'player_id'    => $row->player_id ? (int) $row->player_id : null,
@@ -162,6 +173,9 @@ class PlayersController extends AdminBaseController
           'ip'           => $row->ip,
           'geo'          => $geo[$row->ip ?? ''] ?? null,
           'banned'       => (int) $row->active === ReportStats::PLAYER_BANNED,
+          'muted'        => (bool) $row->muted,
+          'suspect'      => (int) $row->active === ReportStats::PLAYER_BANNED || $row->muted
+            ? null : ($suspects[(int) $row->player_id] ?? null),
           'ip_accounts'  => $row->ip ? ($shared[$row->ip] ?? 0) : 0,
         ];
       })->values(),
