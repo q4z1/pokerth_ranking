@@ -31,7 +31,12 @@ cd "$APP_DIR"
 # 2) Altlasten aus der Zeit, als dieser Scheduler noch als root lief
 #    (Backup-Baeume, Sitemap). Der find ist billig und selbstheilend, falls
 #    doch wieder etwas als root schreibt.
-find /var/log/nginx /var/www/backup /var/www/pokerth/sitemap.xml -user root \
+#    Achtung: nginx schreibt als uid 101 (nginx-User im Container), nicht als
+#    root. Ein reines `-user root` traf die Logs deshalb nie - die Rotation
+#    packte stuendlich das komplette Log, konnte es aber nicht kuerzen
+#    (Platte im Dezember 2026 vollgelaufen). Daher: alles, was nicht devuser
+#    gehoert.
+find /var/log/nginx /var/www/backup /var/www/pokerth/sitemap.xml ! -user devuser \
     -exec chown devuser:devuser {} + 2>/dev/null || true
 
 # Kein Treffer ist kein Fehler (pkill gibt dann 1 zurueck, set -e wuerde beissen).

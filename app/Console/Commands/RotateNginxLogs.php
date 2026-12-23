@@ -77,6 +77,17 @@ class RotateNginxLogs extends Command
 
             $this->line('  ' . basename($log) . ' (' . $this->human($size) . ')');
 
+            // Ohne Schreibrecht auf die Datei selbst scheitert erst das
+            // Truncate - nachdem das komplette Log schon gepackt wurde. Jeder
+            // Lauf legte so eine weitere Vollkopie ab, und weil der Fehlerpfad
+            // vor dem Aufraeumen endete, griff --keep nie (Dezember 2026:
+            // ueber 400 Archive, Platte voll). Deshalb vorher pruefen.
+            if (!is_writable($log)) {
+                $this->error('    skipped - file not writable (owner uid ' . (int) @fileowner($log) . ')');
+                $failed++;
+                continue;
+            }
+
             // Der gzip-Strom braucht Platz. Zehnfache Kompression ist bei
             // Logzeilen ueblich; 30% als Reserve verhindert, dass ausgerechnet
             // die Rotation die Platte volllaufen laesst.
@@ -101,12 +112,15 @@ class RotateNginxLogs extends Command
             } catch (\Exception $e) {
                 $this->error('    failed: ' . $e->getMessage());
                 $failed++;
-                continue;
             }
 
-            foreach ($this->expired($log, $keep) as $old) {
-                @unlink($old);
-                $this->line('    removed ' . basename($old));
+            // Auch nach einem Fehler aufraeumen, damit sich Archive nicht
+            // unbegrenzt ansammeln.
+            if (!$dryRun) {
+                foreach ($this->expired($log, $keep) as $old) {
+                    @unlink($old);
+                    $this->line('    removed ' . basename($old));
+                }
             }
         }
 
