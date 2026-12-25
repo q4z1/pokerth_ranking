@@ -17,7 +17,6 @@ Route::get('/', function () {
     return view('welcome');
 });
 
-Route::get('/player/autocomplete', [App\Http\Controllers\PlayerController::class, 'autocomplete']);
 Route::get('/player/show', [App\Http\Controllers\PlayerController::class, 'show']);
 Route::post('/player/search', [App\Http\Controllers\PlayerController::class, 'search']);
 Route::get('/player/games/get', [App\Http\Controllers\PlayerController::class, 'games']);
