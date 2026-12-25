@@ -29,6 +29,12 @@ updates:
     groups:
       npm-dependencies:
         patterns: ["*"]
+    # sass 2.x - Vite laesst bis einschliesslich 8.4.6 nur sass ^1.70.0 zu
+    # (peerDependency), "npm install" endet mit sass 2 in ERESOLVE. Erst wieder
+    # aufmachen, wenn Vite sass 2 unterstuetzt. Stand 2026-12-26.
+    ignore:
+      - dependency-name: "sass"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "composer"
     directory: "/"
