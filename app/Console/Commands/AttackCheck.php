@@ -214,14 +214,11 @@ class AttackCheck extends Command
         $total = array_sum($hits);
         $uniqueTotal = array_sum($uniqueIps);
 
-        $diff = 0;
-
-        if (!Storage::disk('local')->exists($this->last_state_file)){
-            Storage::disk('local')->put($this->last_state_file, date("Y-m-d H:i:s") . "|" . $total . "|" . $diff);
-        }
-
-        $last = explode("|", Storage::disk('local')->get($this->last_state_file));
-        $lastTotal = $last[1];
+        // Without a usable previous sample the current one stands in for it. That is
+        // the case on the first run, but also when the file is there and empty: a
+        // full disk truncated it on 2026-12-23 and every run failed from then on.
+        $last = explode("|", (string) Storage::disk('local')->get($this->last_state_file));
+        $lastTotal = isset($last[1]) && is_numeric($last[1]) ? (int) $last[1] : $total;
         $diff = $total - $lastTotal;
 
         Storage::disk('local')->put($this->last_state_file, date("Y-m-d H:i:s") . "|" . $total . "|" . $diff);
@@ -229,8 +226,12 @@ class AttackCheck extends Command
         // Fields 4 and 5 (unique IPs, per-vhost hits as JSON) were added later
         // for the webserver log dashboard; older rows simply lack them, which
         // WebServerLogAnalyzer accounts for.
-        Storage::append($this->log_file, date("Y-m-d H:i:s") . "|" . $total . "|" . $diff
-            . "|" . $uniqueTotal . "|" . json_encode($hits));
+        // Appended in place: Storage::append() rewrites the whole file, which cost
+        // us the entire history when the disk was full on 2026-12-23.
+        $logPath = Storage::disk('local')->path($this->log_file);
+        $separator = is_file($logPath) && filesize($logPath) > 0 ? "\n" : "";
+        file_put_contents($logPath, $separator . date("Y-m-d H:i:s") . "|" . $total . "|" . $diff
+            . "|" . $uniqueTotal . "|" . json_encode($hits), FILE_APPEND | LOCK_EX);
 
         // Same before/after comparison as the hit total above, kept in its own
         // file since it is not part of the visitor graph/log.
@@ -241,7 +242,12 @@ class AttackCheck extends Command
         $lastUniqueTotal = (int) trim(Storage::disk('local')->get($this->unique_ip_state_file));
         Storage::disk('local')->put($this->unique_ip_state_file, $uniqueTotal);
 
-        $this->updateGraph();
+        // Only a picture for the dashboard, it must never keep the check from running.
+        try {
+            $this->updateGraph();
+        } catch (\Throwable $e) {
+            report($e);
+        }
 
         if($is_enabled && (time() - $enabled_since) > ($this->enabled_limit - 300)){
             // Storage::append($this->log_file, date("Y-m-d H:i:s") . "|Filter disabled.");
@@ -510,7 +516,8 @@ class AttackCheck extends Command
             return $last_update;
         }
 
-        return (int) trim(Storage::disk('local')->get($this->enabled_since_file));
+        // An empty file (full disk) would read as 1970 and drop the filter at once.
+        return (int) trim(Storage::disk('local')->get($this->enabled_since_file)) ?: $last_update;
     }
 
     /**
@@ -789,13 +796,16 @@ class AttackCheck extends Command
         // dd('updateGraph');
         $lastHours = date("Y-m-d H:i:s", strtotime("-" . $this->hours . " hours"));
 
-        $command =  "cat /var/www/pokerth/pthranking/storage/app/" . $this->log_file . " | awk -F  '|' '$1 > \"$lastHours\"'";
+        $command =  "cat " . escapeshellarg(Storage::disk('local')->path($this->log_file)) . " | awk -F  '|' '$1 > \"$lastHours\"'";
         $lines = explode("\n", trim(shell_exec($command)));
         $log = [];
         $datay = [];
         foreach($lines as $line){
             $log[] = explode("|", $line);
-            $datay[] = explode("|", $line)[1];
+            $datay[] = explode("|", $line)[1] ?? 0;
+        }
+        if(count($datay) < 2){
+            return; // JpGraph cannot scale a line with a single point
         }
         // Create the Line Graph.
         // $datay    = [1.23, 1.9, 1.6, 3.1, 3.4, 2.8, 2.1, 1.9];
