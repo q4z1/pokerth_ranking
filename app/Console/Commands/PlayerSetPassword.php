@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use Illuminate\Console\Command;
+use App\Support\PlayerName;
 use App\Support\RankingPassword;
 use Illuminate\Support\Facades\DB;
 
@@ -53,13 +54,15 @@ class PlayerSetPassword extends Command
             return self::FAILURE;
         }
 
+        // Names with & < > " are stored raw or HTML-encoded, depending on the table
+        $names = PlayerName::variants($username);
         $forumUsers = DB::table(self::FORUM_DB . '.phpbb_users')
             ->select('user_id', 'username', 'user_email', 'user_type')
-            ->where('username', $username)
+            ->whereIn('username', $names)
             ->get();
         $players = DB::table('player')
             ->select('player_id', 'username', 'email', 'active', 'blocked')
-            ->where('username', $username)
+            ->whereIn('username', $names)
             ->get();
 
         if ($forumUsers->count() > 1 || $players->count() > 1) {

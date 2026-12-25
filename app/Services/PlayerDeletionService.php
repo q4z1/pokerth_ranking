@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Support\PlayerName;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -38,14 +39,14 @@ class PlayerDeletionService
      * Forum-User und Ranking-Player zu einem exakten Namen.
      *
      * Namen mit & < > " stehen je nach Tabelle roh oder HTML-kodiert in der DB
-     * (siehe nameVariants()), gesucht wird deshalb nach beiden Schreibweisen.
+     * (siehe PlayerName::variants()), gesucht wird deshalb nach beiden Schreibweisen.
      * Passen mehrere Zeilen, ist das Ergebnis "ambiguous".
      *
      * @return array{forum: ?object, player: ?object, ambiguous: bool}
      */
     public function find(string $username): array
     {
-        $names = $this->nameVariants($username);
+        $names = PlayerName::variants($username);
         $forum = DB::table(self::FORUM_DB . '.phpbb_users')
             ->whereIn('username', $names)
             ->get(['user_id', 'username', 'user_email', 'user_type', 'user_posts', 'user_avatar', 'user_avatar_type']);
@@ -58,20 +59,6 @@ class PlayerDeletionService
             'player'    => $player->first(),
             'ambiguous' => $forum->count() > 1 || $player->count() > 1,
         ];
-    }
-
-    /**
-     * phpBB speichert Namen immer durch htmlspecialchars(ENT_COMPAT) gelaufen
-     * ("trial&amp;error"), player.username enthält je nach Alter des Accounts
-     * die rohe oder die kodierte Form.
-     *
-     * @return string[] Eingabe, rohe und kodierte Schreibweise ohne Doppelte
-     */
-    private function nameVariants(string $username): array
-    {
-        $plain = htmlspecialchars_decode($username, ENT_COMPAT);
-
-        return array_values(array_unique([$username, $plain, htmlspecialchars($plain, ENT_COMPAT, 'UTF-8')]));
     }
 
     /**
