@@ -5,7 +5,8 @@ namespace App\Support;
 /**
  * Auswählbare Ban-Gründe (kein Freitext). Grundlage sind die Regelseiten
  * /ranking-rules und /chat-rules; die Chat-Regeln gelten laut Seite auch für
- * Avatare, Tisch- und Spielernamen.
+ * Avatare, Tisch- und Spielernamen. Bann-Umgehung steht auf keiner der beiden
+ * Seiten; ihre Mail verlinkt deshalb beide.
  *
  * Zu jedem Grund gehört die Mail-Vorlage resources/views/emails/ban/<value>.blade.php.
  * Die Werte stehen im Audit-Log (admin_action.details) und dürfen sich deshalb
@@ -25,6 +26,7 @@ enum BanReason: string
   case Avatar = 'avatar';
   case TableName = 'table_name';
   case PlayerName = 'player_name';
+  case BanEvasion = 'ban_evasion';
 
   /** Anzeigename im Backend. */
   public function label(): string
@@ -42,10 +44,17 @@ enum BanReason: string
       self::Avatar            => 'Inappropriate avatar',
       self::TableName         => 'Inappropriate table name',
       self::PlayerName        => 'Inappropriate player name',
+      self::BanEvasion        => 'Ban evasion: new account after a ban',
     };
   }
 
-  /** Regelseite, auf die sich der Grund stützt (auch Gruppe in der Auswahl). */
+  /** Gruppe in der Auswahl. */
+  public function group(): string
+  {
+    return $this === self::BanEvasion ? 'Other' : $this->rulesTitle();
+  }
+
+  /** Regelseite, auf die sich der Grund stützt. */
   public function rulesTitle(): string
   {
     return $this->isRankingRule() ? 'Ranking Rules' : 'Chat Rules';
@@ -70,7 +79,7 @@ enum BanReason: string
   public static function options(): array
   {
     return array_map(fn (self $r) => [
-      'value' => $r->value, 'label' => $r->label(), 'group' => $r->rulesTitle(),
+      'value' => $r->value, 'label' => $r->label(), 'group' => $r->group(),
     ], self::cases());
   }
 }
