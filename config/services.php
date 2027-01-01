@@ -79,8 +79,10 @@ return [
         'origin'   => env('PTH_ADMIN_BOT_ORIGIN', 'http://www.pokerth.net'),
         'nick'     => env('PTH_ADMIN_BOT_NICK', ''),
         'password' => env('PTH_ADMIN_BOT_PASSWORD', ''),
-        // Qt-Widget 2.1.9 = MIN_BUILD_ID_QT_WIDGET, wird vom Server sicher angenommen.
-        'build_id' => (int) env('PTH_ADMIN_BOT_BUILD_ID', 0x01020109),
+        // Webclient 2.2.0 (Typ 0x03): verbindet sich ebenfalls per WebSocket, und
+        // der Server verlangt für Webclients keine Mindestversion. Widget-Clients
+        // (Typ 0x01) lehnt der offizielle Server seit 2.2.0 ab.
+        'build_id' => (int) env('PTH_ADMIN_BOT_BUILD_ID', 0x03020200),
         'timeout'  => (float) env('PTH_ADMIN_BOT_TIMEOUT', 8),
     ],
 
