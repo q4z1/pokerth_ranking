@@ -33,7 +33,7 @@ enum BanReason: string
   {
     return match ($this) {
       self::MultiAccount      => 'Cheating: several accounts at one table',
-      self::SameHousehold     => 'Cheating: same household / friends at one ranking table',
+      self::SameHousehold     => 'Cheating: same household at one ranking table',
       self::OffensiveLanguage => 'Racial, religious or sexual language',
       self::Politics          => 'Politics in chat',
       self::Spam              => 'Spam / flooding',
