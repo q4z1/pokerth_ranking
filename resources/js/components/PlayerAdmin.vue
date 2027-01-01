@@ -290,11 +290,15 @@
                 >
                     <el-link type="primary" :underline="false" @click="showIpNicks(kickIp)">Show the nicks</el-link>
                 </el-alert>
+                <ban-reason-select v-model="kick.reason" />
+                <p class="admin-muted">
+                    {{ kick.row.guest ? 'Guests have no email address – the reason is only logged.' : 'The player receives an email with this reason.' }}
+                </p>
                 <el-checkbox v-if="kick.row.player_id" v-model="kick.resolveReports" label="Close open reports against this player" />
             </template>
             <template #footer>
                 <el-button @click="kick.open = false">Cancel</el-button>
-                <el-button type="danger" :loading="kick.busy" @click="doKickban">Kickban now</el-button>
+                <el-button type="danger" :loading="kick.busy" :disabled="!kick.reason" @click="doKickban">Kickban now</el-button>
             </template>
         </el-dialog>
 
@@ -480,17 +484,21 @@
                 </template>
             </div>
         </el-drawer>
+
+        <ban-dialog ref="banDialog" />
     </admin-panel>
 </template>
 
 <script>
 import { Search } from '@element-plus/icons-vue'
 import AdminPanel from './AdminPanel.vue'
+import BanDialog from './BanDialog.vue'
+import BanReasonSelect from './BanReasonSelect.vue'
 import {
     API_BASE,
     apiGet,
     apiPost,
-    confirmAction,
+    banNotice,
     formatDate,
     formatDateTime,
     listMixin,
@@ -510,7 +518,7 @@ const PM_MAX_BYTES = 128
 
 export default {
     name: 'PlayerAdmin',
-    components: { AdminPanel, IpCell, IpTypeTag, GeoCell, SharedCell, ReportsCell, SuspectTag },
+    components: { AdminPanel, BanDialog, BanReasonSelect, IpCell, IpTypeTag, GeoCell, SharedCell, ReportsCell, SuspectTag },
     mixins: [listMixin],
     emits: ['show-reports'],
     data() {
@@ -530,7 +538,7 @@ export default {
             geoip: true,
             requestNo: 0,
             debounceTimer: null,
-            kick: { open: false, busy: false, row: null, resolveReports: true },
+            kick: { open: false, busy: false, row: null, resolveReports: true, reason: '' },
             pm: { open: false, busy: false, row: null, text: '' },
             // Lobby-Snapshot vom Game-Server (Bot-Login, serverseitig 60 s
             // gecacht): server_session.last_game_id wird erst beim Disconnect
@@ -845,21 +853,22 @@ export default {
         },
         askKickban(row) {
             if (!row) return
-            this.kick = { open: true, busy: false, row, resolveReports: true }
+            this.kick = { open: true, busy: false, row, resolveReports: true, reason: '' }
         },
         async doKickban() {
-            const row = this.kick.row
+            const { row, reason } = this.kick
+            if (!reason) return
             this.kick.busy = true
             try {
                 const payload = row.player_id
-                    ? { player_id: row.player_id, resolve_reports: this.kick.resolveReports ? 1 : 0 }
-                    : { nick: row.username }
+                    ? { player_id: row.player_id, reason, resolve_reports: this.kick.resolveReports ? 1 : 0 }
+                    : { nick: row.username, reason }
                 const data = await apiPost('/players/kickban', payload)
                 this.kick.open = false
                 if (data.success) {
-                    notice(data.msg + (data.resolved_reports ? ` ${data.resolved_reports} report(s) closed.` : ''))
+                    banNotice(data.msg + (data.resolved_reports ? ` ${data.resolved_reports} report(s) closed.` : ''), data.mail)
                 } else if (data.code === 'not_online' && row.player_id && !row.banned) {
-                    this.offerDbBan(row, data.msg)
+                    this.offerDbBan(row, data.msg, reason)
                 } else {
                     notice(data.msg || 'Kickban failed.', 'error')
                 }
@@ -870,36 +879,32 @@ export default {
                 this.kick.busy = false
             }
         },
-        async offerDbBan(row, msg) {
-            try {
-                await confirmAction(`${msg} Ban the account in the database instead (takes effect at the next login)?`, 'Player not online', {
-                    confirmButtonText: 'Ban account',
-                    confirmButtonClass: 'el-button--danger',
-                })
-            } catch {
-                return
-            }
-            await this.applyBan(row, true)
+        async offerDbBan(row, msg, kickReason) {
+            const reason = await this.$refs.banDialog.ask({
+                title: 'Player not online',
+                message: `${msg} Ban the account in the database instead (takes effect at the next login)?`,
+                confirmText: 'Ban account',
+                reason: kickReason,
+            })
+            if (reason) await this.applyBan(row, true, reason)
         },
         async setBan(row, ban) {
+            let reason = null
             if (ban) {
-                try {
-                    await confirmAction(
-                        `Ban "${row.username}" in the database? An online player stays connected until the next login – use Kickban to remove them now.`,
-                        'Ban account',
-                        { confirmButtonText: 'Ban account', confirmButtonClass: 'el-button--danger' }
-                    )
-                } catch {
-                    return
-                }
+                reason = await this.$refs.banDialog.ask({
+                    title: 'Ban account',
+                    message: `Ban "${row.username}" in the database? An online player stays connected until the next login – use Kickban to remove them now.`,
+                    confirmText: 'Ban account',
+                })
+                if (!reason) return
             }
-            await this.applyBan(row, ban)
+            await this.applyBan(row, ban, reason)
         },
-        async applyBan(row, ban) {
+        async applyBan(row, ban, reason = null) {
             try {
-                const data = await apiPost(`/banlist/${row.player_id}`, ban ? { action: 'ban', resolve_reports: 1 } : { action: 'unban' })
+                const data = await apiPost(`/banlist/${row.player_id}`, ban ? { action: 'ban', reason, resolve_reports: 1 } : { action: 'unban' })
                 if (!data.success) return notice(data.msg || 'Action failed.', 'error')
-                notice(ban ? `${row.username} banned.` : `${row.username} unbanned.`)
+                banNotice(ban ? `${row.username} banned.` : `${row.username} unbanned.`, data.mail)
                 this.refreshAfterAction(row)
             } catch (err) {
                 reportError(err, 'Action failed.')

@@ -163,12 +163,15 @@
                 </template>
             </el-table-column>
         </el-table>
+
+        <ban-dialog ref="banDialog" />
     </admin-panel>
 </template>
 
 <script>
 import { Close, FolderAdd, FolderRemove, MoreFilled, Picture, Search, Warning } from '@element-plus/icons-vue'
 import AdminPanel from './AdminPanel.vue'
+import BanDialog from './BanDialog.vue'
 import PlayerRef from './PlayerRef.vue'
 import {
     API_BASE,
@@ -180,6 +183,7 @@ import {
     STATE_WARNED,
     apiGet,
     apiPost,
+    banNotice,
     confirmAction,
     formatDateTime,
     listMixin,
@@ -190,7 +194,7 @@ import {
 
 export default {
     name: 'ReportsTable',
-    components: { AdminPanel, PlayerRef },
+    components: { AdminPanel, BanDialog, PlayerRef },
     mixins: [listMixin],
     props: {
         /** 'gamename' oder 'avatar' */
@@ -393,24 +397,22 @@ export default {
         },
         async banCreator(row) {
             const o = row.offences || { total: 0, gamename: 0, avatar: 0 }
-            try {
-                await confirmAction(
+            const reason = await this.$refs.banDialog.ask({
+                message:
                     `Ban "${row.creator.username}"? ` +
                         `${o.total} report(s) in total — ${o.gamename} table name, ${o.avatar} avatar. ` +
                         'All open reports against this player will be closed as "creator banned".',
-                    'Ban player',
-                    { confirmButtonText: 'Ban player', confirmButtonClass: 'el-button--danger' }
-                )
-            } catch {
-                return
-            }
+                reason: this.type === 'avatar' ? 'avatar' : 'table_name',
+            })
+            if (!reason) return
             try {
                 const data = await apiPost(`/banlist/${row.creator.player_id}`, {
                     action: 'ban',
+                    reason,
                     resolve_reports: 1,
                 })
                 if (!data.success) return notice(data.msg || 'Ban failed.', 'error')
-                notice(`${row.creator.username} banned — ${data.resolved_reports ?? 0} report(s) closed.`)
+                banNotice(`${row.creator.username} banned — ${data.resolved_reports ?? 0} report(s) closed.`, data.mail)
                 this.$emit('changed')
                 this.load()
             } catch (err) {

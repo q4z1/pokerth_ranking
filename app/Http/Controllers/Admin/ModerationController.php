@@ -2,20 +2,24 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Mail\PlayerBanned;
 use App\Models\Player;
 use App\Services\GameServerAdminClient;
 use App\Services\PlayerDeletionService;
 use App\Services\ReportStats;
+use App\Support\BanReason;
 use App\Support\RankingPassword;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 
 /**
  * Eingriffe gegen Spieler: Ban/Unban/Delete, Shadow Mute und die Live-Aktionen
  * über den Game-Server (Kickban und Global Notice per Admin-Bot, private
  * Nachricht vom Game-Account des angemeldeten Admins).
- * Jede Aktion landet im Audit-Log.
+ * Jede Aktion landet im Audit-Log. Ban und Kickban verlangen einen Grund aus
+ * BanReason; der Spieler bekommt dazu die passende Mail.
  */
 class ModerationController extends AdminBaseController
 {
@@ -32,20 +36,29 @@ class ModerationController extends AdminBaseController
     '90d' => '90 DAY',
   ];
 
+  /** Auswahlliste für die Ban-Dialoge. */
+  public function banReasons()
+  {
+    return ['success' => true, 'list' => BanReason::options()];
+  }
+
   public function banlist(Request $request, Player $player)
   {
     if ($request->isMethod('GET')) {
       $banned = DB::table('player')->where('active', ReportStats::PLAYER_BANNED)
         ->orderBy('username', 'ASC')
         ->get(['player_id', 'username', 'last_login', 'created']);
-      $totals = $this->stats()->reportTotals($banned->pluck('player_id')->all());
+      $ids = $banned->pluck('player_id')->all();
+      $totals = $this->stats()->reportTotals($ids);
+      $reasons = $this->audit()->banReasons($ids);
       return [
         'success' => true,
-        'list' => $banned->map(function ($row) use ($totals) {
+        'list' => $banned->map(function ($row) use ($totals, $reasons) {
           $counts = $totals[$row->player_id] ?? ['gamename' => 0, 'avatar' => 0, 'total' => 0, 'open' => 0];
           return [
             'player_id'        => (int) $row->player_id,
             'username'         => $row->username,
+            'reason'           => BanReason::tryFrom($reasons[$row->player_id] ?? '')?->label(),
             'last_login'       => $row->last_login,
             'created'          => $row->created,
             'gamename_reports' => $counts['gamename'],
@@ -71,6 +84,9 @@ class ModerationController extends AdminBaseController
       $this->audit()->log('unban', $target);
       return ['success' => true, 'msg' => 'Player unbanned.'];
     } else if ($action === 'ban') {
+      $reason = BanReason::tryFrom((string) $request->input('reason', ''));
+      if (!$reason) return ['success' => false, 'msg' => 'Please select a ban reason.'];
+      $wasBanned = (int) $player->active === ReportStats::PLAYER_BANNED;
       $player->active = ReportStats::PLAYER_BANNED;
       $player->save();
       // Offene Meldungen desselben Spielers gleich mit abschließen, damit die
@@ -78,8 +94,9 @@ class ModerationController extends AdminBaseController
       $resolved = $request->boolean('resolve_reports', true)
         ? $this->stats()->resolveOpenReports($player->player_id, ReportStats::STATE_CREATOR_BANNED)
         : 0;
-      $this->audit()->log('ban', $target, ['resolved_reports' => $resolved]);
-      return ['success' => true, 'msg' => 'Player banned.', 'resolved_reports' => $resolved];
+      $mail = $wasBanned ? 'skipped' : $this->sendBanMail($player->player_id, $reason);
+      $this->audit()->log('ban', $target, ['reason' => $reason->value, 'mail' => $mail, 'resolved_reports' => $resolved]);
+      return ['success' => true, 'msg' => 'Player banned.', 'resolved_reports' => $resolved, 'mail' => $mail];
     }
 
     return ['success' => false, 'msg' => 'Unknown action.'];
@@ -218,11 +235,18 @@ class ModerationController extends AdminBaseController
    */
   public function kickban(Request $request)
   {
+    $reason = BanReason::tryFrom((string) $request->input('reason', ''));
+    if (!$reason) return ['success' => false, 'msg' => 'Please select a ban reason.'];
+
     $playerId = (int) $request->input('player_id', 0);
     $nick = trim((string) $request->input('nick', ''));
+    $wasBanned = false;
     if ($playerId) {
       // Bei Accounts zählt der Name aus der DB, nicht der vom Browser.
-      $nick = (string) (DB::table('player')->where('player_id', $playerId)->value('username') ?? '');
+      $row = DB::table('player')->where('player_id', $playerId)->first(['username', 'active']);
+      $nick = (string) ($row->username ?? '');
+      // Vor dem Kickban lesen: danach steht active in jedem Fall auf gebannt.
+      $wasBanned = (int) ($row->active ?? 0) === ReportStats::PLAYER_BANNED;
       if ($nick === '') return ['success' => false, 'msg' => 'Player not found.'];
     }
     if ($nick === '') return ['success' => false, 'msg' => 'No player given.'];
@@ -233,8 +257,13 @@ class ModerationController extends AdminBaseController
     if ($result['ok'] && $playerId && $request->boolean('resolve_reports', true)) {
       $resolved = $this->stats()->resolveOpenReports($playerId, ReportStats::STATE_CREATOR_BANNED);
     }
+    // Gäste haben keinen Account und damit keine Adresse.
+    $mail = null;
+    if ($result['ok'] && $playerId) {
+      $mail = $wasBanned ? 'skipped' : $this->sendBanMail($playerId, $reason);
+    }
     $this->audit()->log('kickban', ['player_id' => $playerId ?: null, 'name' => $nick], [
-      'code' => $result['code'], 'msg' => $result['msg'], 'resolved_reports' => $resolved,
+      'reason' => $reason->value, 'mail' => $mail, 'code' => $result['code'], 'msg' => $result['msg'], 'resolved_reports' => $resolved,
     ], $result['ok']);
 
     return [
@@ -242,7 +271,32 @@ class ModerationController extends AdminBaseController
       'code'             => $result['code'],
       'msg'              => $result['msg'],
       'resolved_reports' => $resolved,
+      'mail'             => $mail,
     ];
+  }
+
+  /**
+   * Mail mit dem Ban-Grund an den Spieler. Ein Mailfehler macht den Bann nicht
+   * rückgängig, sondern wird nur gemeldet. War der Account schon gebannt (erst
+   * Ban, dann Kickban), rufen die Aktionen das nicht auf ("skipped"), damit der
+   * Spieler nur eine Mail bekommt.
+   *
+   * @return string sent|failed|no_address
+   */
+  private function sendBanMail(int $playerId, BanReason $reason): string
+  {
+    $player = DB::table('player')->where('player_id', $playerId)->first(['username', 'email']);
+    $email = trim((string) ($player->email ?? ''));
+    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) return 'no_address';
+    try {
+      // Namen mit & < > " stehen HTML-escaped in der DB.
+      $name = html_entity_decode($player->username, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+      Mail::to($email)->send(new PlayerBanned($name, $reason));
+      return 'sent';
+    } catch (\Throwable $e) {
+      report($e);
+      return 'failed';
+    }
   }
 
   /** Players-Seite → "Delete": Forum-User + Ranking-Account, siehe PlayerDeletionService. */

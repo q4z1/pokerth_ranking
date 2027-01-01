@@ -148,20 +148,23 @@
                 <shared-ips :ips="ring.shared_ips" :info="ipInfo" :enabled="ipInfoEnabled" :gaps="ring.ip_gaps || {}" />
             </el-card>
         </div>
+
+        <ban-dialog ref="banDialog" />
     </admin-panel>
 </template>
 
 <script>
 import AdminPanel from './AdminPanel.vue'
+import BanDialog from './BanDialog.vue'
 import PlayerRef from './PlayerRef.vue'
 import SharedIps, { onlyAnonymousIps, onlyTimeSeparatedIps } from './SharedIps.vue'
-import { apiGet, apiPost, confirmAction, formatDateTime, notice, reportError } from '../admin/adminUtils.js'
+import { apiGet, apiPost, banNotice, formatDateTime, notice, reportError } from '../admin/adminUtils.js'
 
 const SINCE_DAYS = { '48h': 2, week: 7, month: 30, year: 365 }
 
 export default {
     name: 'BbcCollusionTable',
-    components: { AdminPanel, PlayerRef, SharedIps },
+    components: { AdminPanel, BanDialog, PlayerRef, SharedIps },
     data() {
         return {
             rings: [],
@@ -226,19 +229,15 @@ export default {
             }
         },
         async ban(row) {
-            try {
-                await confirmAction(
+            const reason = await this.$refs.banDialog.ask({
+                message:
                     `Ban "${row.username}"? This nick shares BBC tables and an IP/fingerprint/password link with the ring.`,
-                    'Ban player',
-                    { confirmButtonText: 'Ban player', confirmButtonClass: 'el-button--danger' }
-                )
-            } catch {
-                return
-            }
+            })
+            if (!reason) return
             try {
-                const data = await apiPost(`/banlist/${row.player_id}`, { action: 'ban', resolve_reports: 1 })
+                const data = await apiPost(`/banlist/${row.player_id}`, { action: 'ban', reason, resolve_reports: 1 })
                 if (!data.success) return notice(data.msg || 'Ban failed.', 'error')
-                notice(`${row.username} banned.`)
+                banNotice(`${row.username} banned.`, data.mail)
                 this.load()
             } catch (err) {
                 reportError(err, 'Ban failed.')

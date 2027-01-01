@@ -38,6 +38,32 @@ class AdminAudit
   ];
 
   /**
+   * Hinterlegter Ban-Grund je Spieler, aus dem jeweils letzten erfolgreichen
+   * Ban/Kickban/Unban. Ohne Eintrag: Bann vor Einführung der Gründe oder direkt
+   * auf dem Game-Server.
+   *
+   * @param list<int> $playerIds
+   * @return array<int,string> player_id → BanReason-Wert
+   */
+  public function banReasons(array $playerIds): array
+  {
+    if (!$playerIds) return [];
+    $last = DB::table('admin_action')
+      ->whereIn('target_player_id', $playerIds)
+      ->whereIn('action', ['ban', 'kickban', 'unban'])
+      ->where('success', true)
+      ->groupBy('target_player_id')
+      ->selectRaw('MAX(id) AS id');
+    $reasons = [];
+    foreach (DB::table('admin_action')->joinSub($last, 'last', 'last.id', '=', 'admin_action.id')
+      ->get(['target_player_id', 'details']) as $row) {
+      $reason = json_decode((string) $row->details, true)['reason'] ?? null;
+      if ($reason !== null) $reasons[(int) $row->target_player_id] = $reason;
+    }
+    return $reasons;
+  }
+
+  /**
    * @param array $target ['player_id' => ?int, 'name' => ?string]
    * @param array $details beliebige Zusatzdaten (wird als JSON gespeichert)
    * @param string|null $adminName überschreibt den eingeloggten User (Login-Versuche)

@@ -15,7 +15,7 @@
             <el-input
                 v-model="search"
                 class="admin-toolbar__search"
-                placeholder="Search nickname"
+                placeholder="Search nickname or reason"
                 :prefix-icon="Search"
                 clearable
             />
@@ -44,6 +44,12 @@
         >
             <el-table-column prop="player_id" label="ID" width="90" sortable="custom" />
             <el-table-column prop="username" label="Nickname" min-width="180" sortable="custom" />
+            <el-table-column prop="reason" label="Reason" min-width="220" sortable="custom">
+                <template #default="{ row }">
+                    <span v-if="row.reason">{{ row.reason }}</span>
+                    <span v-else class="admin-muted">—</span>
+                </template>
+            </el-table-column>
             <el-table-column prop="total_reports" label="Reports" width="120" align="right" sortable="custom">
                 <template #default="{ row }">
                     <el-tooltip v-if="row.total_reports" placement="top">
@@ -70,17 +76,20 @@
                 </template>
             </el-table-column>
         </el-table>
+
+        <ban-dialog ref="banDialog" />
     </admin-panel>
 </template>
 
 <script>
 import { CircleClose, Delete, Search } from '@element-plus/icons-vue'
 import AdminPanel from './AdminPanel.vue'
-import { apiGet, apiPost, confirmAction, formatDateTime, listMixin, notice, reportError } from '../admin/adminUtils.js'
+import BanDialog from './BanDialog.vue'
+import { apiGet, apiPost, banNotice, confirmAction, formatDateTime, listMixin, notice, reportError } from '../admin/adminUtils.js'
 
 export default {
     name: 'BanList',
-    components: { AdminPanel },
+    components: { AdminPanel, BanDialog },
     mixins: [listMixin],
     emits: ['changed'],
     data() {
@@ -109,7 +118,7 @@ export default {
     methods: {
         formatDateTime,
         matches(row, term) {
-            return (row.username || '').toLowerCase().includes(term) || String(row.player_id).includes(term)
+            return [row.username, row.reason, row.player_id].some((v) => String(v ?? '').toLowerCase().includes(term))
         },
         async load() {
             this.loading = true
@@ -138,21 +147,16 @@ export default {
         },
         async ban() {
             if (!this.banCandidate) return
-            try {
-                await confirmAction(`Ban "${this.banCandidate.username}"?`, 'Ban player', {
-                    confirmButtonText: 'Ban player',
-                    confirmButtonClass: 'el-button--danger',
-                })
-            } catch {
-                return
-            }
+            const reason = await this.$refs.banDialog.ask({ message: `Ban "${this.banCandidate.username}"?` })
+            if (!reason) return
             try {
                 const data = await apiPost(`/banlist/${this.banCandidate.player_id}`, {
                     action: 'ban',
+                    reason,
                     resolve_reports: 1,
                 })
                 if (!data.success) return notice(data.msg || 'Ban failed.', 'error')
-                notice(`${this.banCandidate.username} added to the banlist.`)
+                banNotice(`${this.banCandidate.username} added to the banlist.`, data.mail)
                 this.nickname = ''
                 this.banCandidate = null
                 this.$emit('changed')

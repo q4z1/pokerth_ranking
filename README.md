@@ -139,6 +139,18 @@ werden über `suspended_nicknames` (live + Season-Snapshots) und
 `server_session.nick` aufgelöst, da die `player_id` stabil bleibt. Logik in
 `app/Services/RingTracker.php`.
 
+## Ban-Gründe und Mails
+
+Ban und Kickban im Backend verlangen einen Grund aus der festen Liste in
+`app/Support/BanReason.php` (Grundlage: `/ranking-rules` und `/chat-rules`).
+Der Spieler bekommt dazu eine Mail; Vorlage je Grund ist
+`resources/views/emails/ban/<wert>.blade.php`, der gemeinsame Rahmen
+`layout.blade.php`. Neuer Grund = neuer `case` samt Label und Vorlage. Grund und
+Mail-Ergebnis (`sent`, `failed`, `no_address`, `skipped` = war schon gebannt)
+stehen im Audit-Log, der Grund auch in der Banlist. Gäste haben keine Adresse
+und bekommen keine Mail. Bans direkt im Spiel laufen nicht über das Backend.
+Tests: `vendor/bin/phpunit --filter BanReasonTest`.
+
 ## Scheduler
 
 Kein `schedule:run`-Cron, sondern ein Dauerprozess **`php artisan

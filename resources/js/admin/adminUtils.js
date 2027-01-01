@@ -73,6 +73,31 @@ export async function apiPost(path, payload = {}) {
     return res.data
 }
 
+let banReasonsPromise = null
+
+/** Auswählbare Ban-Gründe (App\Support\BanReason), einmal pro Seitenaufruf geladen. */
+export function loadBanReasons() {
+    banReasonsPromise ??= apiGet('/ban-reasons')
+        .then((data) => {
+            if (!data.success) throw new Error(data.msg || 'Could not load the ban reasons.')
+            return data.list
+        })
+        .catch((err) => {
+            banReasonsPromise = null
+            throw err
+        })
+    return banReasonsPromise
+}
+
+/** Erfolgsmeldung nach Ban/Kickban samt Ergebnis des Mailversands. */
+export function banNotice(message, mail) {
+    if (mail === 'sent') return notice(`${message} The player was notified by email.`)
+    if (mail === 'failed') return notice(`${message} The email to the player could not be sent.`, 'warning')
+    if (mail === 'no_address') return notice(`${message} No email sent: the account has no valid address.`, 'warning')
+    if (mail === 'skipped') return notice(`${message} No email sent: the account was already banned.`)
+    return notice(message)
+}
+
 /** "2026-07-31 18:23:34" → "2026-07-31 18:23" (ohne Zeitzonen-Umrechnung). */
 export function formatDateTime(value) {
     if (!value) return '—'

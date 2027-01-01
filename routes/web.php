@@ -27,6 +27,7 @@ Route::post('/login', [App\Http\Controllers\Admin\AuthController::class, 'login'
 Route::get('/logout', [App\Http\Controllers\Admin\AuthController::class, 'logout']);
 
 Route::post('/banlist/{player}', [App\Http\Controllers\Admin\ModerationController::class, 'banlist']);
+Route::get('/ban-reasons', [App\Http\Controllers\Admin\ModerationController::class, 'banReasons']);
 Route::get('/banlist', [App\Http\Controllers\Admin\ModerationController::class, 'banlist']);
 Route::post('/shadowmute/{player}', [App\Http\Controllers\Admin\ModerationController::class, 'shadowMute']);
 Route::get('/shadowmute', [App\Http\Controllers\Admin\ModerationController::class, 'shadowMute']);
