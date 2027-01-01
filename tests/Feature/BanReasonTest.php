@@ -83,6 +83,10 @@ class BanReasonTest extends TestCase
     $mail->assertSeeInText('Reason: ');
     $mail->assertSeeInText($reason->rulesUrl());
     $mail->assertDontSeeInText('&quot;');
+    // Rückfragen nur bei Gründen aus den Chat Rules.
+    $reply = 'just reply to this email';
+    $reason->rulesTitle() === 'Ranking Rules' ? $mail->assertDontSeeInText($reply) : $mail->assertSeeInText($reply);
+    $this->assertStringNotContainsString("\n\n\n", $mail->render());
 
   }
 

@@ -7,10 +7,9 @@ your account on the PokerTH internet server has been banned by a moderator.
 
 You can read the full {!! $rulesTitle !!} here:
 {!! $rulesUrl !!}
-
 @section('contact')
-If you think this is a mistake, you can contact us. You will find the address here:
-https://www.pokerth.net/imprint
+
+If anything is unclear, just reply to this email.
 @show
 
 Your PokerTH team
