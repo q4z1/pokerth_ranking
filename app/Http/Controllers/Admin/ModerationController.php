@@ -281,10 +281,11 @@ class ModerationController extends AdminBaseController
    * Ban, dann Kickban), rufen die Aktionen das nicht auf ("skipped"), damit der
    * Spieler nur eine Mail bekommt.
    *
-   * @return string sent|failed|no_address
+   * @return string|null sent|failed|no_address, null = bei diesem Grund keine Mail
    */
-  private function sendBanMail(int $playerId, BanReason $reason): string
+  private function sendBanMail(int $playerId, BanReason $reason): ?string
   {
+    if (!$reason->sendsMail()) return null;
     $player = DB::table('player')->where('player_id', $playerId)->first(['username', 'email']);
     $email = trim((string) ($player->email ?? ''));
     if (!filter_var($email, FILTER_VALIDATE_EMAIL)) return 'no_address';

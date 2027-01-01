@@ -10,6 +10,7 @@
             <el-option v-for="r in group.options" :key="r.value" :label="r.label" :value="r.value" />
         </el-option-group>
     </el-select>
+    <p class="admin-muted">{{ hint }}</p>
 </template>
 
 <script>
@@ -20,12 +21,19 @@ export default {
     name: 'BanReasonSelect',
     props: {
         modelValue: { type: String, default: '' },
+        guest: { type: Boolean, default: false },
     },
     emits: ['update:modelValue'],
     data() {
         return { reasons: [], loading: false }
     },
     computed: {
+        hint() {
+            if (this.guest) return 'Guests have no email address – the reason is only logged.'
+            const selected = this.reasons.find((r) => r.value === this.modelValue)
+            if (selected && !selected.mail) return 'No email is sent for this reason.'
+            return 'The player receives an email with this reason.'
+        },
         groups() {
             const groups = new Map()
             for (const r of this.reasons) {

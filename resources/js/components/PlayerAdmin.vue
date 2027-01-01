@@ -290,10 +290,7 @@
                 >
                     <el-link type="primary" :underline="false" @click="showIpNicks(kickIp)">Show the nicks</el-link>
                 </el-alert>
-                <ban-reason-select v-model="kick.reason" />
-                <p class="admin-muted">
-                    {{ kick.row.guest ? 'Guests have no email address – the reason is only logged.' : 'The player receives an email with this reason.' }}
-                </p>
+                <ban-reason-select v-model="kick.reason" :guest="!!kick.row.guest" />
                 <el-checkbox v-if="kick.row.player_id" v-model="kick.resolveReports" label="Close open reports against this player" />
             </template>
             <template #footer>

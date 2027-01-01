@@ -147,8 +147,8 @@ Der Spieler bekommt dazu eine Mail; Vorlage je Grund ist
 `resources/views/emails/ban/<wert>.blade.php`, der gemeinsame Rahmen
 `layout.blade.php`. Neuer Grund = neuer `case` samt Label und Vorlage. Grund und
 Mail-Ergebnis (`sent`, `failed`, `no_address`, `skipped` = war schon gebannt)
-stehen im Audit-Log, der Grund auch in der Banlist. Gäste haben keine Adresse
-und bekommen keine Mail. Bans direkt im Spiel laufen nicht über das Backend.
+stehen im Audit-Log, der Grund auch in der Banlist. Keine Mail bekommen
+Gäste (keine Adresse) und Spieler mit dem Grund Bann-Umgehung (`sendsMail()`). Bans direkt im Spiel laufen nicht über das Backend.
 Tests: `vendor/bin/phpunit --filter BanReasonTest`.
 
 ## Scheduler

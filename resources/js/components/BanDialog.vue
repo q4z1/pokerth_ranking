@@ -2,7 +2,6 @@
     <el-dialog v-model="open" :title="title" width="min(520px, 94vw)" append-to-body destroy-on-close @closed="finish(null)">
         <p>{{ message }}</p>
         <ban-reason-select v-model="reason" />
-        <p class="admin-muted">The player receives an email with this reason.</p>
         <template #footer>
             <el-button @click="open = false">Cancel</el-button>
             <el-button type="danger" :disabled="!reason" @click="confirm">{{ confirmText }}</el-button>

@@ -5,10 +5,10 @@ namespace App\Support;
 /**
  * Auswählbare Ban-Gründe (kein Freitext). Grundlage sind die Regelseiten
  * /ranking-rules und /chat-rules; die Chat-Regeln gelten laut Seite auch für
- * Avatare, Tisch- und Spielernamen. Bann-Umgehung steht auf keiner der beiden
- * Seiten; ihre Mail verlinkt deshalb beide.
+ * Avatare, Tisch- und Spielernamen. Ausnahme ist die Bann-Umgehung: sie liegt im
+ * Ermessen der Admins, steht auf keiner Regelseite und löst keine Mail aus.
  *
- * Zu jedem Grund gehört die Mail-Vorlage resources/views/emails/ban/<value>.blade.php.
+ * Zu jedem anderen Grund gehört die Mail-Vorlage resources/views/emails/ban/<value>.blade.php.
  * Die Werte stehen im Audit-Log (admin_action.details) und dürfen sich deshalb
  * nicht mehr ändern.
  */
@@ -65,6 +65,12 @@ enum BanReason: string
     return 'https://www.pokerth.net/' . ($this->isRankingRule() ? 'ranking-rules' : 'chat-rules');
   }
 
+  /** Bekommt der Spieler bei diesem Grund eine Mail? */
+  public function sendsMail(): bool
+  {
+    return $this !== self::BanEvasion;
+  }
+
   public function mailView(): string
   {
     return 'emails.ban.' . $this->value;
@@ -75,11 +81,11 @@ enum BanReason: string
     return $this === self::MultiAccount || $this === self::SameHousehold;
   }
 
-  /** @return list<array{value:string,label:string,group:string}> */
+  /** @return list<array{value:string,label:string,group:string,mail:bool}> */
   public static function options(): array
   {
     return array_map(fn (self $r) => [
-      'value' => $r->value, 'label' => $r->label(), 'group' => $r->group(),
+      'value' => $r->value, 'label' => $r->label(), 'group' => $r->group(), 'mail' => $r->sendsMail(),
     ], self::cases());
   }
 }

@@ -71,7 +71,8 @@ class BanReasonTest extends TestCase
 
   public static function reasons(): array
   {
-    return array_map(fn ($r) => [$r], array_column(BanReason::cases(), null, 'value'));
+    return array_map(fn ($r) => [$r], array_column(
+      array_filter(BanReason::cases(), fn ($r) => $r->sendsMail()), null, 'value'));
   }
 
   #[DataProvider('reasons')]
@@ -94,6 +95,16 @@ class BanReasonTest extends TestCase
     Mail::assertSentCount(1);
     $this->assertSame($reason->value, $this->details()['reason']);
     $this->assertSame($reason->label(), $this->get('/banlist')->json('list.0.reason'));
+  }
+
+  public function test_ban_evasion_sends_no_mail(): void
+  {
+    $this->gameServer(['ok' => true, 'code' => 'accepted', 'msg' => 'kicked']);
+    $this->ban(2, ['reason' => 'ban_evasion'])->assertJson(['success' => true, 'mail' => null]);
+    $this->assertSame('ban_evasion', $this->details()['reason']);
+    $this->assertSame(BanReason::BanEvasion->label(), $this->get('/banlist')->json('list.0.reason'));
+    $this->post('/players/kickban', ['player_id' => 3, 'reason' => 'ban_evasion'])->assertJson(['success' => true, 'mail' => null]);
+    Mail::assertNothingSent();
   }
 
   public function test_ban_without_valid_reason_changes_nothing(): void
